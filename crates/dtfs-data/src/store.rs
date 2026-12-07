@@ -1153,10 +1153,10 @@ impl ChunkStore {
         &self,
         after: &str,
         limit: usize,
-    ) -> DtfsResult<Vec<(String, u64, u32)>> {
+    ) -> DtfsResult<Vec<(String, u64, u32, u64)>> {
         use std::collections::{BTreeMap, BTreeSet};
 
-        let mut out: Vec<(String, u64, u32)> = Vec::new();
+        let mut out: Vec<(String, u64, u32, u64)> = Vec::new();
         if limit == 0 {
             return Ok(out);
         }
@@ -1189,15 +1189,15 @@ impl ChunkStore {
             // skipped; every later `aa` starts from its first bucket.
             let lower = if aa.as_str() == after_l1 { after_l2 } else { "" };
             for bb in level2.iter().filter(|b| b.as_str() >= lower) {
-                let mut bucket: BTreeMap<String, (u64, u32)> = BTreeMap::new();
+                let mut bucket: BTreeMap<String, (u64, u32, u64)> = BTreeMap::new();
                 for (root, disk_id) in &roots {
                     collect_chunk_bucket(&root.join(aa).join(bb), *disk_id, &mut bucket).await?;
                 }
-                for (id, (mtime, disk_id)) in bucket {
+                for (id, (mtime, disk_id, size)) in bucket {
                     if id.as_str() <= after {
                         continue;
                     }
-                    out.push((id, mtime, disk_id));
+                    out.push((id, mtime, disk_id, size));
                     if out.len() == limit {
                         return Ok(out);
                     }
@@ -1937,7 +1937,7 @@ async fn collect_subdir_names(
 async fn collect_chunk_bucket(
     dir: &Path,
     disk_id: u32,
-    out: &mut std::collections::BTreeMap<String, (u64, u32)>,
+    out: &mut std::collections::BTreeMap<String, (u64, u32, u64)>,
 ) -> DtfsResult<()> {
     let mut rd = match fs::read_dir(dir).await {
         Ok(rd) => rd,
@@ -1954,22 +1954,22 @@ async fn collect_chunk_bucket(
             if !fs::try_exists(p.with_extension("meta")).await.unwrap_or(false) {
                 continue;
             }
-            let mtime_ms = f
-                .metadata()
-                .await
-                .ok()
+            let md = f.metadata().await.ok();
+            let size = md.as_ref().map_or(0, |m| m.len());
+            let mtime_ms = md
                 .and_then(|m| m.modified().ok())
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .map(|d| d.as_millis() as u64)
                 .unwrap_or(0);
             out.entry(stem)
-                .and_modify(|(m, d)| {
+                .and_modify(|(m, d, s)| {
                     if mtime_ms > *m {
                         *m = mtime_ms;
                         *d = disk_id;
+                        *s = size;
                     }
                 })
-                .or_insert((mtime_ms, disk_id));
+                .or_insert((mtime_ms, disk_id, size));
         }
     }
     Ok(())
@@ -2948,7 +2948,7 @@ mod tests {
             if page.is_empty() {
                 break;
             }
-            for (id, mtime, _disk_id) in &page {
+            for (id, mtime, _disk_id, _size) in &page {
                 assert!(
                     seen.last().map_or(true, |prev| prev < id),
                     "ids must be strictly increasing across pages: {:?} then {}",
@@ -2999,7 +2999,7 @@ mod tests {
         let rest = store.list_chunks_page(&after, 10).await.unwrap();
         assert_eq!(rest.len(), 7);
         assert_eq!(rest[0].0, first[3].0);
-        assert!(rest.iter().all(|(id, _, _)| id > &after));
+        assert!(rest.iter().all(|(id, _, _, _)| id > &after));
 
         // Token = last id → exhausted.
         let last = first.last().unwrap().0.clone();
@@ -3031,8 +3031,12 @@ mod tests {
         store.put_chunk(&both, b"cr2-7-2-both", &volume_id, DiskTier::Warm).await.unwrap();
 
         let page = store.list_chunks_page("", 100).await.unwrap();
+        // The size is the `.dat` size of the winning copy.
+        let size_of = |id: &ChunkId| page.iter().find(|p| p.0 == id.as_hex()).map(|p| p.3);
+        assert_eq!(size_of(&cold_only), Some(b"cr2-7-2-cold-only".len() as u64));
+        assert_eq!(size_of(&both), Some(b"cr2-7-2-both".len() as u64));
         let by_id: std::collections::HashMap<String, u32> =
-            page.into_iter().map(|(id, _, disk_id)| (id, disk_id)).collect();
+            page.into_iter().map(|(id, _, disk_id, _)| (id, disk_id)).collect();
 
         assert_eq!(by_id.get(&cold_only.as_hex()), Some(&0));
         assert_eq!(by_id.get(&warm_only.as_hex()), Some(&1));

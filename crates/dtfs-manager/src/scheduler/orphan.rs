@@ -297,6 +297,8 @@ impl TaskScheduler {
             }
             if grpc_addr.is_empty() { continue; }
             let node_stats = rec.nodes.entry(node_id.to_string()).or_default();
+            node_stats.waiting_bytes = Some(0);
+            node_stats.candidate_bytes = Some(0);
             // Bug BF-8 — what the SM expects on this node BEFORE its listing
             // (a row registered during the listing must not read as missing).
             // Skipped if the node is already Quarantined (apply path
@@ -314,6 +316,8 @@ impl TaskScheduler {
                 Err(e) => {
                     warn!(node = %node_id, error = %e, "Bug BC-7: ListChunks failed");
                     node_stats.error = Some(format!("ListChunks failed: {e}"));
+                    node_stats.waiting_bytes = None;
+                    node_stats.candidate_bytes = None;
                     continue;
                 }
             };
@@ -424,7 +428,7 @@ impl TaskScheduler {
             }
 
             let mut due: Vec<(&String, &u64, &Option<u32>)> = Vec::new();
-            for (cid, (mtime_ms, disk_id_opt)) in &on_disk {
+            for (cid, (mtime_ms, disk_id_opt, size)) in &on_disk {
                 // CO-3-2 / CR2-7-2 (MGR-10) — a chunk on this node's disk
                 // for which the SM records NO location entry naming this
                 // node, on ANY of its disks, is a reap candidate: either a
@@ -450,6 +454,9 @@ impl TaskScheduler {
                 // restarts; a freshly-written chunk (recent mtime) is still
                 // protected against the in-flight put/promote race.
                 let candidate = orphan_reap_candidate(&view, cid);
+                if orphan_still_waiting(candidate, *mtime_ms, now_ms, grace_secs) {
+                    node_stats.count_waiting(*size);
+                }
                 if !orphan_reap_due(candidate, *mtime_ms, now_ms, grace_secs) {
                     // Surface a known reap candidate we are deferring only
                     // because its age is unknown (mtime 0 = pre-Bug-CB data
@@ -463,7 +470,7 @@ impl TaskScheduler {
                     }
                     continue;
                 }
-                node_stats.candidates += 1;
+                node_stats.count_candidate(*size);
                 if !dry_run {
                     due.push((cid, mtime_ms, disk_id_opt));
                 }
@@ -539,6 +546,9 @@ impl TaskScheduler {
         }
 
         rec.candidates = rec.nodes.values().map(|n| n.candidates).sum();
+        rec.waiting = rec.nodes.values().map(|n| n.waiting).sum();
+        rec.waiting_bytes = sum_known(rec.nodes.values().map(|n| n.waiting_bytes));
+        rec.candidate_bytes = sum_known(rec.nodes.values().map(|n| n.candidate_bytes));
         rec.reaped = reaped;
         if !dry_run {
             rec.bytes_freed = Some(rec.nodes.values().filter_map(|n| n.bytes_freed).sum());
@@ -591,7 +601,7 @@ impl TaskScheduler {
     pub(super) async fn list_chunks_on_node(
         &self,
         node_addr: &str,
-    ) -> anyhow::Result<std::collections::HashMap<String, (u64, Option<u32>)>> {
+    ) -> anyhow::Result<std::collections::HashMap<String, (u64, Option<u32>, Option<u64>)>> {
         use dtfs_proto::dtfs::data::ListChunksRequest;
         let endpoint = normalize_endpoint(node_addr);
         let mut client = self.tls.connect(&endpoint).await
@@ -607,7 +617,9 @@ impl TaskScheduler {
         // sends an EMPTY `chunk_disk_ids` for the whole page; that page's
         // chunks get `None` here, so the caller falls back to today's
         // node-wide reap semantics exactly.
-        let mut out: std::collections::HashMap<String, (u64, Option<u32>)> =
+        // value.2 is the `.dat` size; an older data node sends an empty
+        // `chunk_sizes`, so it is `None` (unknown) there. Reporting only.
+        let mut out: std::collections::HashMap<String, (u64, Option<u32>, Option<u64>)> =
             std::collections::HashMap::new();
         let mut token = String::new();
         loop {
@@ -640,7 +652,8 @@ impl TaskScheduler {
                 } else {
                     None
                 };
-                out.insert(cid, (mtime, disk_id));
+                let size = resp.chunk_sizes.get(i).copied();
+                out.insert(cid, (mtime, disk_id, size));
             }
             if resp.next_page_token.is_empty() {
                 break;
@@ -989,6 +1002,18 @@ pub(crate) fn orphan_reap_due(
     age_secs >= grace_secs
 }
 
+/// Reporting only: a reap candidate with a known mtime that is still
+/// inside the grace (a later run reaps it). Unknown mtime (0) is not
+/// counted: its age, and so its wait, is unknown.
+pub(crate) fn orphan_still_waiting(
+    is_orphan: bool,
+    chunk_mtime_ms: u64,
+    now_ms: u64,
+    grace_secs: u64,
+) -> bool {
+    is_orphan && chunk_mtime_ms != 0 && !orphan_reap_due(is_orphan, chunk_mtime_ms, now_ms, grace_secs)
+}
+
 /// Is the on-disk copy `cid` a reap candidate, age aside? Exactly when no
 /// row names this node for it (CO-3-2). A Bug BP-4 orphan (no file
 /// references the hash) always qualifies; the "orphan" vs "delocated" audit
@@ -1009,11 +1034,38 @@ pub struct OrphanNodeStats {
     pub listed: usize,
     /// Reap candidates past grace (what a dry run would delete).
     pub candidates: usize,
+    /// Bytes of the past-grace candidates; `None` when any size is unknown
+    /// (older data node) or the listing failed.
+    pub candidate_bytes: Option<u64>,
+    /// Unreferenced chunks still inside the grace (known mtime, younger
+    /// than `grace_secs`): reaped by a later run.
+    pub waiting: usize,
+    /// Bytes of the waiting chunks; `None` as for `candidate_bytes`.
+    pub waiting_bytes: Option<u64>,
     pub reaped: usize,
     pub delete_failed: usize,
     /// Freed bytes as reported by the data node; `None` on a dry run.
     pub bytes_freed: Option<u64>,
     pub error: Option<String>,
+}
+
+impl OrphanNodeStats {
+    /// Count a past-grace reap candidate of `size` bytes (`None` = unknown).
+    pub(crate) fn count_candidate(&mut self, size: Option<u64>) {
+        self.candidates += 1;
+        self.candidate_bytes = self.candidate_bytes.zip(size).map(|(a, s)| a.saturating_add(s));
+    }
+
+    /// Count an unreferenced chunk still inside the grace.
+    pub(crate) fn count_waiting(&mut self, size: Option<u64>) {
+        self.waiting += 1;
+        self.waiting_bytes = self.waiting_bytes.zip(size).map(|(a, s)| a.saturating_add(s));
+    }
+}
+
+/// Sum of per-node byte totals; `None` if any node is unknown.
+fn sum_known(mut v: impl Iterator<Item = Option<u64>>) -> Option<u64> {
+    v.try_fold(0u64, |acc, x| x.map(|x| acc.saturating_add(x)))
 }
 
 /// One orphan reap, as shown by `GET /api/v1/scrub/orphans`.
@@ -1027,8 +1079,14 @@ pub struct OrphanRunRecord {
     /// `None` while the run is in progress.
     pub finished_ms: Option<u64>,
     pub candidates: usize,
+    /// Sum of the nodes' `candidate_bytes`; `None` if any node is unknown.
+    pub candidate_bytes: Option<u64>,
+    /// Unreferenced chunks still inside the grace, all nodes.
+    pub waiting: usize,
+    /// Sum of the nodes' `waiting_bytes`; `None` if any node is unknown.
+    pub waiting_bytes: Option<u64>,
     pub reaped: usize,
-    /// `None` on a dry run (ListChunks does not report sizes).
+    /// `None` on a dry run (freed bytes come from the delete replies).
     pub bytes_freed: Option<u64>,
     /// Keyed by node id (string, like every node id in the REST API).
     pub nodes: std::collections::BTreeMap<String, OrphanNodeStats>,
@@ -1469,6 +1527,45 @@ mod sched_audit_orphan_tests {
         assert_eq!(orphan_sweep_skip_reason(false, 10, 10, 0), Some("not leader"));
         assert_eq!(orphan_sweep_skip_reason(true, 9, 10, 5), Some("state machine not caught up"));
         assert_eq!(orphan_sweep_skip_reason(true, 10, 10, 5), None);
+    }
+
+    // ---- waiting / candidate reporting ----
+    #[test]
+    fn waiting_vs_candidate_classification() {
+        let view = NodeReapView::from_files(&files(vec![row(0, "live", "1", 0)]), 1);
+        let now = 100 * 86_400_000;
+        let g = 6 * 3600;
+        let young = now - 3_600_000;
+        let old = now - 7 * 3_600_000;
+        let gone = orphan_reap_candidate(&view, "gone");
+        let live = orphan_reap_candidate(&view, "live");
+        // Inside grace: waiting, not due.
+        assert!(orphan_still_waiting(gone, young, now, g) && !orphan_reap_due(gone, young, now, g));
+        // Past grace: due, not waiting.
+        assert!(!orphan_still_waiting(gone, old, now, g) && orphan_reap_due(gone, old, now, g));
+        // Referenced chunk: neither.
+        assert!(!orphan_still_waiting(live, young, now, g) && !orphan_reap_due(live, young, now, g));
+        assert!(!orphan_still_waiting(live, old, now, g) && !orphan_reap_due(live, old, now, g));
+        // Unknown mtime: not waiting.
+        assert!(!orphan_still_waiting(gone, 0, now, g));
+    }
+
+    #[test]
+    fn orphan_bytes_are_none_when_any_size_is_unknown() {
+        let mut n = OrphanNodeStats { waiting_bytes: Some(0), candidate_bytes: Some(0), ..Default::default() };
+        n.count_waiting(Some(10));
+        n.count_waiting(Some(5));
+        n.count_candidate(Some(7));
+        assert_eq!((n.waiting, n.waiting_bytes), (2, Some(15)));
+        assert_eq!((n.candidates, n.candidate_bytes), (1, Some(7)));
+        n.count_waiting(None);
+        n.count_candidate(None);
+        assert_eq!((n.waiting, n.waiting_bytes), (3, None));
+        assert_eq!((n.candidates, n.candidate_bytes), (2, None));
+        // Totals: one unknown node poisons the sum; all known sum up.
+        assert_eq!(sum_known([Some(1), Some(2)].into_iter()), Some(3));
+        assert_eq!(sum_known([Some(1), None].into_iter()), None);
+        assert_eq!(sum_known(std::iter::empty()), Some(0));
     }
 
     // ---- manual reap: the given grace decides ----

@@ -7,6 +7,11 @@ references this chunk" check would race it. The orphan reaper below is therefore
 the only thing that frees the space of deleted files, once each chunk's on-disk
 `.dat` is older than `orphan_grace_secs`. Expect space to come back one to two
 days after a bulk delete with the default cadence (Option C runs a reap now).
+Until then the chunks of deleted files are still on disk: after each reaper
+run the dashboard (Orphan reaper card) and `dtfs-cli scrub orphans-status`
+show them as "waiting" (count and bytes) next to the past-grace candidates.
+This is not the placement bucket "Dangling replica" (location rows of existing
+files whose node or disk is gone).
 
 `orphan_scrub` (Bug BC-7) reaps chunks present on disk but not in
 `state_machine.chunk_locations`. Default cadence is conservative

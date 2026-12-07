@@ -1631,8 +1631,10 @@
             ['undergoal','Under-replicated','var(--orange)'],
             ['overgoal','Over-replicated','var(--primary)'],
             ['missing','Missing','var(--danger)'],
-            ['pending_deletion','Pending deletion','var(--text-muted)'],
+            ['pending_deletion','Dangling replica','var(--text-muted)'],
         ];
+        // Tooltip text per bucket (only the one that needs explaining).
+        const bucketTips = { pending_deletion: 'Location rows of existing files whose node or disk is gone. Not the chunks of deleted files (see Orphan reaper).' };
         const total = buckets.reduce((a, [k]) => a + (cp[k] || 0), 0) || 1;
         let bar = '<div role="img" aria-label="Chunk placement distribution, see legend below" style="display:flex;height:14px;border-radius:6px;overflow:hidden;margin-bottom:.6rem;background:var(--border)">';
         let legend = '<div style="display:flex;flex-wrap:wrap;gap:.75rem;font-size:.78rem">';
@@ -1640,7 +1642,7 @@
             const n = cp[k] || 0;
             const pct = n / total * 100;
             if (n > 0) bar += `<div title="${label}: ${n}" style="width:${pct}%;background:${color}"></div>`;
-            legend += `<span style="display:inline-flex;align-items:center;gap:.3rem">`
+            legend += `<span title="${bucketTips[k] || ''}" style="display:inline-flex;align-items:center;gap:.3rem">`
                 + `<span style="width:.7rem;height:.7rem;border-radius:2px;background:${color};display:inline-block"></span>`
                 + `${label}: <strong>${n.toLocaleString()}</strong></span>`;
         }
@@ -1812,7 +1814,11 @@
             + '<div class="scrub-meta-item"><span>Dry run:</span> ' + esc(r.dry_run ? 'yes' : 'no') + '</div>'
             + '<div class="scrub-meta-item"><span>Started:</span> ' + timeTag(r.started_ms) + '</div>'
             + '<div class="scrub-meta-item"><span>Finished:</span> ' + timeTag(r.finished_ms) + '</div>'
-            + '<div class="scrub-meta-item"><span>Candidates:</span> ' + esc(r.candidates) + '</div>'
+            + '<div class="scrub-meta-item"><span>Waiting for grace:</span> ' + esc(r.waiting) + ' chunks, '
+                + esc(r.waiting_bytes == null ? 'n/a' : fmtBytes(r.waiting_bytes))
+                + ' (reaped after ' + esc(r.grace_secs) + ' s)</div>'
+            + '<div class="scrub-meta-item"><span>Candidates:</span> ' + esc(r.candidates) + ', '
+                + esc(r.candidate_bytes == null ? 'n/a' : fmtBytes(r.candidate_bytes)) + '</div>'
             + '<div class="scrub-meta-item"><span>Reaped:</span> ' + esc(r.reaped) + '</div>'
             + '<div class="scrub-meta-item"><span>Freed:</span> ' + esc(r.bytes_freed == null ? 'n/a' : fmtBytes(r.bytes_freed)) + '</div>'
             + (r.error ? '<div class="scrub-meta-item" style="color:var(--danger)"><span>Error:</span> ' + esc(r.error) + '</div>' : '')

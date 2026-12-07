@@ -1930,7 +1930,9 @@ fn print_orphan_status(format: &OutputFormat, v: &Value) -> anyhow::Result<()> {
         "Last run:         trigger={} grace={} s dry_run={} started_ms={} finished_ms={}",
         r["trigger"].as_str().unwrap_or("?"), r["grace_secs"], r["dry_run"], r["started_ms"], r["finished_ms"]
     );
-    println!("Candidates:       {}  reaped: {}  freed: {}", r["candidates"], r["reaped"], bytes);
+    let fmt = |k: &str| r[k].as_u64().map(format_bytes).unwrap_or_else(|| "n/a".into());
+    println!("Waiting (grace):  {} chunks, {} (reaped after {} s)", r["waiting"], fmt("waiting_bytes"), r["grace_secs"]);
+    println!("Candidates:       {} ({})  reaped: {}  freed: {}", r["candidates"], fmt("candidate_bytes"), r["reaped"], bytes);
     if let Some(e) = r["error"].as_str() {
         println!("Error:            {e}");
     }

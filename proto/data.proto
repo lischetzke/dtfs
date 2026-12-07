@@ -105,6 +105,10 @@ message ListChunksResponse {
   // empty; the manager falls back to today's node-wide (disk_id=None)
   // reap semantics exactly.
   repeated uint32 chunk_disk_ids = 4;
+  // `.dat` size in bytes, index-aligned with chunk_ids (same stat as the
+  // mtime). Empty from an older data node = unknown; the manager then
+  // reports no byte totals for that node. Reporting only.
+  repeated uint64 chunk_sizes = 5;
 }
 
 // AV-4-1c — body for RecordCacheHit. Same shape as the
