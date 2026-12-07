@@ -1467,6 +1467,18 @@
             "type": "influxdb",
             "uid": "${DS}"
           },
+          "refId": "H",
+          "hide": false,
+          "query": "SELECT mean(\"p50\") AS \"p50\" FROM \"dtfs_data_put_wal_us\" WHERE $timeFilter AND \"dc\" =~ /^$dc$/ AND \"role\" =~ /^$role$/ AND \"node\" =~ /^$node$/ GROUP BY time($__interval) fill(null)",
+          "rawQuery": true,
+          "resultFormat": "time_series",
+          "alias": "wal"
+        },
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "${DS}"
+          },
           "refId": "G",
           "hide": false,
           "query": "SELECT mean(\"p50\") AS \"p50\" FROM \"dtfs_data_put_commit_us\" WHERE $timeFilter AND \"dc\" =~ /^$dc$/ AND \"role\" =~ /^$role$/ AND \"node\" =~ /^$node$/ GROUP BY time($__interval) fill(null)",
@@ -1597,6 +1609,18 @@
           "rawQuery": true,
           "resultFormat": "time_series",
           "alias": "meta"
+        },
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "${DS}"
+          },
+          "refId": "H",
+          "hide": false,
+          "query": "SELECT max(\"p99\") AS \"p99\" FROM \"dtfs_data_put_wal_us\" WHERE $timeFilter AND \"dc\" =~ /^$dc$/ AND \"role\" =~ /^$role$/ AND \"node\" =~ /^$node$/ GROUP BY time($__interval) fill(null)",
+          "rawQuery": true,
+          "resultFormat": "time_series",
+          "alias": "wal"
         },
         {
           "datasource": {
