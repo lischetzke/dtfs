@@ -27,6 +27,8 @@ pub struct DiskObs {
     pub put_tmp_write_us: H,
     pub put_hash_us: H,
     pub put_fsync_dat_us: H,
+    /// put WAL entry: create + write + fsync + WAL dir fsync.
+    pub put_wal_us: H,
     pub put_rename_us: H,
     /// `.meta` tmp write + fsync + rename + chunk-dir fsync.
     pub put_meta_us: H,
@@ -70,6 +72,7 @@ impl DiskObs {
             put_tmp_write_us: histogram("data_put_tmp_write_us", l),
             put_hash_us: histogram("data_put_hash_us", l),
             put_fsync_dat_us: histogram("data_put_fsync_dat_us", l),
+            put_wal_us: histogram("data_put_wal_us", l),
             put_rename_us: histogram("data_put_rename_us", l),
             put_meta_us: histogram("data_put_meta_us", l),
             put_commit_us: histogram("data_put_commit_us", l),

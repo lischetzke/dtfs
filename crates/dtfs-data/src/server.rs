@@ -2321,7 +2321,7 @@ max_io_percent = 10
         let (result, store) = run_put_chunk(tmp.path(), "", b"metrics-good-put").await;
         result.expect("accepted");
         let o = store.disk_obs(0).unwrap();
-        for h in [&o.put_total_us, &o.put_recv_us, &o.put_tmp_write_us, &o.put_hash_us, &o.put_fsync_dat_us, &o.put_rename_us, &o.put_meta_us, &o.put_commit_us, &o.put_chunk_bytes] {
+        for h in [&o.put_total_us, &o.put_recv_us, &o.put_tmp_write_us, &o.put_hash_us, &o.put_fsync_dat_us, &o.put_wal_us, &o.put_rename_us, &o.put_meta_us, &o.put_commit_us, &o.put_chunk_bytes] {
             assert!(h.count() >= 1);
         }
         assert!(o.put_bytes.get() >= b"metrics-good-put".len() as u64);

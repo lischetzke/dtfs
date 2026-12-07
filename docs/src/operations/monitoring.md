@@ -269,7 +269,7 @@ sampled every 5 s.
 | Name | Type | Labels | Meaning |
 |---|---|---|---|
 | `data_put_total_us` | H | `disk`, `tier` | PutChunk, whole call |
-| `data_put_recv_us`, `data_put_tmp_write_us`, `data_put_hash_us`, `data_put_fsync_dat_us`, `data_put_rename_us`, `data_put_meta_us`, `data_put_commit_us` | H | `disk`, `tier` | Put stages |
+| `data_put_recv_us`, `data_put_tmp_write_us`, `data_put_hash_us`, `data_put_fsync_dat_us`, `data_put_wal_us`, `data_put_rename_us`, `data_put_meta_us`, `data_put_commit_us` | H | `disk`, `tier` | Put stages |
 | `data_put_chunk_bytes`, `data_get_chunk_bytes` | H | `disk`, `tier` | Chunk sizes |
 | `data_put_bytes_total`, `data_puts_total` | C | `disk`, `tier` | Bytes and count stored |
 | `data_get_read_us`, `data_get_send_us`, `data_get_verify_us`, `data_get_total_us` | H | `disk`, `tier` | Get stages and total |

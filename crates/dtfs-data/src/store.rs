@@ -626,7 +626,11 @@ impl ChunkStore {
         // CR-4-4 — op-keyed WAL name so a same-id put and delete never
         // share (and clobber) one WAL file.
         let wal_path = wal_dir_path.join(format!("{}.put.wal.json", chunk_id.as_hex()));
+        let wal_started = std::time::Instant::now();
         write_wal_entry(&wal_path, &wal_entry).await?;
+        if let Some(o) = obs {
+            o.put_wal_us.observe_duration(wal_started.elapsed());
+        }
 
         // 2. Atomic rename tmp → final.
         let rename_started = std::time::Instant::now();
@@ -2730,10 +2734,12 @@ mod tests {
         let data = b"metrics-put-and-scrub";
         let id = ChunkId::from_bytes(checksum::compute(data));
         let (fsync0, ren0, meta0, commit0) = (o.put_fsync_dat_us.count(), o.put_rename_us.count(), o.put_meta_us.count(), o.put_commit_us.count());
+        let wal0 = o.put_wal_us.count();
         let (bytes0, puts0) = (o.put_bytes.get(), o.puts.get());
         store.put_chunk(&id, data, &vol, DiskTier::Hot).await.unwrap();
         assert!(o.put_fsync_dat_us.count() > fsync0 && o.put_rename_us.count() > ren0);
         assert!(o.put_meta_us.count() > meta0 && o.put_commit_us.count() > commit0);
+        assert!(o.put_wal_us.count() > wal0);
         assert!(o.put_bytes.get() >= bytes0 + data.len() as u64 && o.puts.get() > puts0);
 
         let (chk0, sb0, bad0, q0) = (o.scrub_chunks.get(), o.scrub_bytes.get(), o.scrub_corrupt.get(), o.quarantines.get());
