@@ -1,10 +1,19 @@
 {
+  "__inputs": [
+    {
+      "name": "DS_INFLUXDB",
+      "label": "InfluxDB",
+      "description": "InfluxDB v2 (Flux)",
+      "type": "datasource",
+      "pluginId": "influxdb",
+      "pluginName": "InfluxDB"
+    }
+  ],
   "annotations": {
     "list": []
   },
   "editable": true,
   "graphTooltip": 1,
-  "id": null,
   "links": [
     {
       "type": "dashboards",
@@ -43,7 +52,7 @@
       "description": "Bytes per second FUSE clients push to data nodes (all selected clients, all tiers). Zero when nobody writes.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -89,11 +98,11 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_fuse_put_chunk_bytes\" and r._field == \"value\")\n  |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> derivative(unit: 1s, nonNegative: true)\n  |> map(fn: (r) => ({r with _field: \"write\"}))\n  |> group(columns: [\"_field\"])\n  |> aggregateWindow(every: v.windowPeriod, fn: sum, createEmpty: false)\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_fuse_put_chunk_bytes\" and r._field == \"value\")\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> derivative(unit: 1s, nonNegative: true)\n  |> map(fn: (r) => ({r with _field: \"write\"}))\n  |> group(columns: [\"_field\"])\n  |> aggregateWindow(every: v.windowPeriod, fn: sum, createEmpty: false)\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         }
       ]
     },
@@ -104,7 +113,7 @@
       "description": "PutChunk failures seen by FUSE clients in the selected time range. Any value above zero means a data node refused or lost an upload; the client retries another target.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -153,11 +162,11 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_fuse_put_chunk_failures\" and r._field == \"value\")\n  |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n  |> spread()\n  |> map(fn: (r) => ({r with _field: \"failures\"}))\n  |> group(columns: [\"_field\", \"_stop\"])\n  |> sum()\n  |> duplicate(column: \"_stop\", as: \"_time\")\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_fuse_put_chunk_failures\" and r._field == \"value\")\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> difference(nonNegative: true)\n  |> sum()\n  |> map(fn: (r) => ({r with _field: \"failures\"}))\n  |> group(columns: [\"_field\", \"_stop\"])\n  |> sum()\n  |> duplicate(column: \"_stop\", as: \"_time\")\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         }
       ]
     },
@@ -168,7 +177,7 @@
       "description": "Failed FUSE write, create, flush, fsync, release and setattr calls in the selected range: errors the application sees. Should stay zero. ENOENT and EEXIST are left out: a lookup of a missing name or a create of an existing one is a normal answer, not a failure (the errno panels show them).",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -217,11 +226,11 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_fuse_op_errors\" and r._field == \"value\")\n  |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n  |> filter(fn: (r) => r.op =~ /^(write|create|flush|fsync|release|setattr)$/)\n  |> filter(fn: (r) => r.errno != \"ENOENT\" and r.errno != \"EEXIST\")\n  |> spread()\n  |> map(fn: (r) => ({r with _field: \"errors\"}))\n  |> group(columns: [\"_field\", \"_stop\"])\n  |> sum()\n  |> duplicate(column: \"_stop\", as: \"_time\")\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_fuse_op_errors\" and r._field == \"value\")\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/ and r.errno != \"ENOENT\" and r.errno != \"EEXIST\")\n  |> filter(fn: (r) => r.op =~ /^(write|create|flush|fsync|release|setattr)$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> difference(nonNegative: true)\n  |> sum()\n  |> map(fn: (r) => ({r with _field: \"errors\"}))\n  |> group(columns: [\"_field\", \"_stop\"])\n  |> sum()\n  |> duplicate(column: \"_stop\", as: \"_time\")\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         }
       ]
     },
@@ -232,7 +241,7 @@
       "description": "Chunk commits the manager rejected in the selected range (for example fewer replicas than write_safety.min_replicas_before_ack). Should stay zero; see the Manager panels for the reason.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -281,11 +290,11 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_write_commit_rejects\" and r._field == \"value\")\n  |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n  |> spread()\n  |> map(fn: (r) => ({r with _field: \"rejects\"}))\n  |> group(columns: [\"_field\", \"_stop\"])\n  |> sum()\n  |> duplicate(column: \"_stop\", as: \"_time\")\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_write_commit_rejects\" and r._field == \"value\")\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> difference(nonNegative: true)\n  |> sum()\n  |> map(fn: (r) => ({r with _field: \"rejects\"}))\n  |> group(columns: [\"_field\", \"_stop\"])\n  |> sum()\n  |> duplicate(column: \"_stop\", as: \"_time\")\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         }
       ]
     },
@@ -296,7 +305,7 @@
       "description": "Highest p99 of a Raft client_write (proposal to applied) on the selected managers. Normal is a few ms to tens of ms; seconds mean a slow log fsync or a lagging follower.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -349,11 +358,11 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_raft_client_write_us\" and (r._field == \"p99\"))\n  |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n  |> group(columns: [\"_field\"])\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"p99\"}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_raft_client_write_us\" and (r._field == \"p99\"))\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> group(columns: [\"_field\"])\n  |> sort(columns: [\"_time\", \"_value\"], desc: true)\n  |> unique(column: \"_time\")\n  |> sort(columns: [\"_time\"])\n  |> map(fn: (r) => ({r with _field: \"p99\"}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         }
       ]
     },
@@ -364,7 +373,7 @@
       "description": "Background upload batches of FUSE async_commit writers, summed over the selected clients. Persistently at the configured maximum means uploads cannot keep up with the writers.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -409,11 +418,11 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_fuse_async_inflight_batches\" and r._field == \"value\")\n  |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"in flight\"}))\n  |> group(columns: [\"_field\"])\n  |> aggregateWindow(every: v.windowPeriod, fn: sum, createEmpty: false)\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_fuse_async_inflight_batches\" and r._field == \"value\")\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"in flight\"}))\n  |> group(columns: [\"_field\"])\n  |> aggregateWindow(every: v.windowPeriod, fn: sum, createEmpty: false)\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         }
       ]
     },
@@ -437,7 +446,7 @@
       "description": "Latency of write(2) calls inside the FUSE client. Writes are buffered, so normal is microseconds; a p99 near the cap-wait time means writers are blocked at the dirty cap.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -483,11 +492,11 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
-          "query": "base = from(bucket: \"${bucket}\")\n    |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n    |> filter(fn: (r) => r._measurement == \"dtfs_fuse_op_us\" and (r._field == \"p50\" or r._field == \"p99\"))\n    |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n    |> filter(fn: (r) => r.op =~ /^write$/)\n    |> group(columns: [\"node\", \"_field\"])\n\nlo = base\n  |> filter(fn: (r) => r._field == \"p50\")\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\nhi = base\n  |> filter(fn: (r) => r._field == \"p99\")\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n\nunion(tables: [lo, hi])\n  |> map(fn: (r) => ({r with _field: r._field + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "lo = from(bucket: \"${bucket}\")\n    |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n    |> filter(fn: (r) => r._measurement == \"dtfs_fuse_op_us\" and r._field == \"p50\")\n    |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n    |> filter(fn: (r) => r.op =~ /^write$/)\n    |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n\nhi = from(bucket: \"${bucket}\")\n    |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n    |> filter(fn: (r) => r._measurement == \"dtfs_fuse_op_us\" and r._field == \"p99\")\n    |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n    |> filter(fn: (r) => r.op =~ /^write$/)\n    |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n\nunion(tables: [lo, hi])\n  |> map(fn: (r) => ({r with _field: r._field + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         }
       ]
     },
@@ -498,7 +507,7 @@
       "description": "p99 latency of the calls that force data out. This is where a write waits for upload and commit: normal is bounded by one chunk upload, much more points at a slow data node or manager.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -544,11 +553,11 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_fuse_op_us\" and (r._field == \"p99\"))\n  |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n  |> filter(fn: (r) => r.op =~ /^(fsync|flush|release)$/)\n  |> group(columns: [\"node\", \"op\", \"_field\"])\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"p99\" + \" \" + r.node + \" \" + r.op}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_fuse_op_us\" and (r._field == \"p99\"))\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> filter(fn: (r) => r.op =~ /^(fsync|flush|release)$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"p99\" + \" \" + r.node + \" \" + r.op}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         }
       ]
     },
@@ -559,7 +568,7 @@
       "description": "Failed FUSE calls on the write path per second, by operation and errno: what the application sees. Should be empty; EIO or ENOSPC under load is an incident.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -604,11 +613,11 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_fuse_op_errors\" and r._field == \"value\")\n  |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n  |> filter(fn: (r) => r.op =~ /^(write|create|flush|fsync|release|setattr)$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> derivative(unit: 1s, nonNegative: true)\n  |> map(fn: (r) => ({r with _field: \"errors\" + \" \" + r.node + \" \" + r.op + \" \" + r.errno}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_fuse_op_errors\" and r._field == \"value\")\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> filter(fn: (r) => r.op =~ /^(write|create|flush|fsync|release|setattr)$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> derivative(unit: 1s, nonNegative: true)\n  |> map(fn: (r) => ({r with _field: \"errors\" + \" \" + r.node + \" \" + r.op + \" \" + r.errno}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         }
       ]
     },
@@ -619,7 +628,7 @@
       "description": "Buffered dirty bytes against the dirty cap per client. A buffer that sits at the cap means writers are throttled by upload speed.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -664,20 +673,20 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_fuse_write_buffered_bytes\" and r._field == \"value\")\n  |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"buffered\" + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_fuse_write_buffered_bytes\" and r._field == \"value\")\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"buffered\" + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         },
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "B",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_fuse_write_dirty_cap_bytes\" and r._field == \"value\")\n  |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"dirty cap\" + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_fuse_write_dirty_cap_bytes\" and r._field == \"value\")\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"dirty cap\" + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         }
       ]
     },
@@ -688,7 +697,7 @@
       "description": "Rate of writers blocked at the dirty cap (left axis) and the p99 time they waited (right axis). Any sustained blocking means the write rate exceeds what the cluster ingests.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -750,20 +759,20 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_fuse_write_cap_waits\" and r._field == \"value\")\n  |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> derivative(unit: 1s, nonNegative: true)\n  |> map(fn: (r) => ({r with _field: \"cap waits\" + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_fuse_write_cap_waits\" and r._field == \"value\")\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> derivative(unit: 1s, nonNegative: true)\n  |> map(fn: (r) => ({r with _field: \"cap waits\" + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         },
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "B",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_fuse_write_cap_wait_us\" and (r._field == \"p99\"))\n  |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n  |> group(columns: [\"node\", \"_field\"])\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"cap wait p99\" + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_fuse_write_cap_wait_us\" and (r._field == \"p99\"))\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"cap wait p99\" + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         }
       ]
     },
@@ -774,7 +783,7 @@
       "description": "Commit rate by what triggered it: batch_full is the healthy case, timer and dirty_cap mean slow or partial writers, close is the last writer closing the file.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -819,11 +828,11 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_fuse_commits\" and r._field == \"value\")\n  |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> derivative(unit: 1s, nonNegative: true)\n  |> map(fn: (r) => ({r with _field: \"commits\" + \" \" + r.node + \" \" + r.trigger}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_fuse_commits\" and r._field == \"value\")\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> derivative(unit: 1s, nonNegative: true)\n  |> map(fn: (r) => ({r with _field: \"commits\" + \" \" + r.node + \" \" + r.trigger}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         }
       ]
     },
@@ -834,7 +843,7 @@
       "description": "For async_commit writers: p99 time to commit one background batch (left axis) and the batches currently uploading (right axis). Latency rising while in-flight sits at the maximum means the cluster is the bottleneck.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -897,20 +906,20 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_fuse_async_batch_commit_us\" and (r._field == \"p99\"))\n  |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n  |> group(columns: [\"node\", \"_field\"])\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"commit p99\" + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_fuse_async_batch_commit_us\" and (r._field == \"p99\"))\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"commit p99\" + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         },
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "B",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_fuse_async_inflight_batches\" and r._field == \"value\")\n  |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"in flight\" + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_fuse_async_inflight_batches\" and r._field == \"value\")\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"in flight\" + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         }
       ]
     },
@@ -921,7 +930,7 @@
       "description": "p99 of one PutChunk upload from the client, per destination tier and source DC. The highest line is the slowest link; cross-DC uploads are expected to be slower.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -967,11 +976,11 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_fuse_put_chunk_us\" and (r._field == \"p99\"))\n  |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n  |> group(columns: [\"node\", \"tier\", \"src_dc\", \"_field\"])\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"p99\" + \" \" + r.node + \" \" + r.tier + \" \" + (if exists r.src_dc then r.src_dc else \"-\")}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_fuse_put_chunk_us\" and (r._field == \"p99\"))\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"p99\" + \" \" + r.node + \" \" + r.tier + \" \" + (if exists r.src_dc then r.src_dc else \"-\")}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         }
       ]
     },
@@ -982,7 +991,7 @@
       "description": "Upload rate per client, destination tier and source DC. Compare with the DC link speed to see whether the link is saturated.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1027,11 +1036,11 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_fuse_put_chunk_bytes\" and r._field == \"value\")\n  |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> derivative(unit: 1s, nonNegative: true)\n  |> map(fn: (r) => ({r with _field: \"bytes\" + \" \" + r.node + \" \" + r.tier + \" \" + (if exists r.src_dc then r.src_dc else \"-\")}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_fuse_put_chunk_bytes\" and r._field == \"value\")\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> derivative(unit: 1s, nonNegative: true)\n  |> map(fn: (r) => ({r with _field: \"bytes\" + \" \" + r.node + \" \" + r.tier + \" \" + (if exists r.src_dc then r.src_dc else \"-\")}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         }
       ]
     },
@@ -1042,7 +1051,7 @@
       "description": "Failed uploads per second per client, tier and source DC. Should be empty; occasional failures are retried on the next target (see the retry panel).",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1087,11 +1096,11 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_fuse_put_chunk_failures\" and r._field == \"value\")\n  |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> derivative(unit: 1s, nonNegative: true)\n  |> map(fn: (r) => ({r with _field: \"failures\" + \" \" + r.node + \" \" + r.tier + \" \" + (if exists r.src_dc then r.src_dc else \"-\")}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_fuse_put_chunk_failures\" and r._field == \"value\")\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> derivative(unit: 1s, nonNegative: true)\n  |> map(fn: (r) => ({r with _field: \"failures\" + \" \" + r.node + \" \" + r.tier + \" \" + (if exists r.src_dc then r.src_dc else \"-\")}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         }
       ]
     },
@@ -1102,7 +1111,7 @@
       "description": "p99 of the manager calls a client makes per chunk: AllocateChunks (placement) and CommitChunkLocations (Raft write). Compare with the manager Raft panels to see whether the time is in Raft or on the network.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1148,20 +1157,20 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_client_allocate_chunks_us\" and (r._field == \"p99\"))\n  |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n  |> group(columns: [\"node\", \"_field\"])\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"allocate p99\" + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_client_allocate_chunks_us\" and (r._field == \"p99\"))\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"allocate p99\" + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         },
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "B",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_client_commit_chunk_locations_us\" and (r._field == \"p99\"))\n  |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n  |> group(columns: [\"node\", \"_field\"])\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"commit p99\" + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_client_commit_chunk_locations_us\" and (r._field == \"p99\"))\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"commit p99\" + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         }
       ]
     },
@@ -1172,7 +1181,7 @@
       "description": "Failed manager calls and PutChunk retries per second. Retries are the client moving to the next target; failures surface as write errors if they persist.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1217,38 +1226,38 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_client_allocate_chunks_failures\" and r._field == \"value\")\n  |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> derivative(unit: 1s, nonNegative: true)\n  |> map(fn: (r) => ({r with _field: \"allocate fail\" + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_client_allocate_chunks_failures\" and r._field == \"value\")\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> derivative(unit: 1s, nonNegative: true)\n  |> map(fn: (r) => ({r with _field: \"allocate fail\" + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         },
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "B",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_client_commit_chunk_locations_failures\" and r._field == \"value\")\n  |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> derivative(unit: 1s, nonNegative: true)\n  |> map(fn: (r) => ({r with _field: \"commit fail\" + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_client_commit_chunk_locations_failures\" and r._field == \"value\")\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> derivative(unit: 1s, nonNegative: true)\n  |> map(fn: (r) => ({r with _field: \"commit fail\" + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         },
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "C",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_client_put_chunk_retries\" and r._field == \"value\")\n  |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> derivative(unit: 1s, nonNegative: true)\n  |> map(fn: (r) => ({r with _field: \"put retries\" + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_client_put_chunk_retries\" and r._field == \"value\")\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> derivative(unit: 1s, nonNegative: true)\n  |> map(fn: (r) => ({r with _field: \"put retries\" + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         },
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "D",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_fuse_put_ladder_retries\" and r._field == \"value\")\n  |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> derivative(unit: 1s, nonNegative: true)\n  |> map(fn: (r) => ({r with _field: \"ladder retries\" + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_fuse_put_ladder_retries\" and r._field == \"value\")\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> derivative(unit: 1s, nonNegative: true)\n  |> map(fn: (r) => ({r with _field: \"ladder retries\" + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         }
       ]
     },
@@ -1272,7 +1281,7 @@
       "description": "Median time per PutChunk stage on the selected data nodes (mean over nodes and disks), stacked in request order. Approximate: percentiles do not add exactly. The tallest band is where a normal put spends its time.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1318,74 +1327,74 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_data_put_recv_us\" and (r._field == \"p50\"))\n  |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n  |> group(columns: [\"_field\"])\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"recv\"}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_data_put_recv_us\" and (r._field == \"p50\"))\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> group(columns: [\"_field\"])\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false, timeSrc: \"_start\")\n  |> map(fn: (r) => ({r with _field: \"recv\"}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         },
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "B",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_data_put_tmp_write_us\" and (r._field == \"p50\"))\n  |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n  |> group(columns: [\"_field\"])\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"tmp write\"}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_data_put_tmp_write_us\" and (r._field == \"p50\"))\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> group(columns: [\"_field\"])\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false, timeSrc: \"_start\")\n  |> map(fn: (r) => ({r with _field: \"tmp write\"}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         },
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "C",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_data_put_hash_us\" and (r._field == \"p50\"))\n  |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n  |> group(columns: [\"_field\"])\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"hash\"}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_data_put_hash_us\" and (r._field == \"p50\"))\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> group(columns: [\"_field\"])\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false, timeSrc: \"_start\")\n  |> map(fn: (r) => ({r with _field: \"hash\"}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         },
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "D",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_data_put_fsync_dat_us\" and (r._field == \"p50\"))\n  |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n  |> group(columns: [\"_field\"])\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"fsync dat\"}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_data_put_fsync_dat_us\" and (r._field == \"p50\"))\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> group(columns: [\"_field\"])\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false, timeSrc: \"_start\")\n  |> map(fn: (r) => ({r with _field: \"fsync dat\"}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         },
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "E",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_data_put_rename_us\" and (r._field == \"p50\"))\n  |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n  |> group(columns: [\"_field\"])\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"rename\"}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_data_put_rename_us\" and (r._field == \"p50\"))\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> group(columns: [\"_field\"])\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false, timeSrc: \"_start\")\n  |> map(fn: (r) => ({r with _field: \"rename\"}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         },
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "F",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_data_put_meta_us\" and (r._field == \"p50\"))\n  |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n  |> group(columns: [\"_field\"])\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"meta\"}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_data_put_meta_us\" and (r._field == \"p50\"))\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> group(columns: [\"_field\"])\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false, timeSrc: \"_start\")\n  |> map(fn: (r) => ({r with _field: \"meta\"}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         },
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "H",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_data_put_wal_us\" and (r._field == \"p50\"))\n  |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n  |> group(columns: [\"_field\"])\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"wal\"}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_data_put_wal_us\" and (r._field == \"p50\"))\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> group(columns: [\"_field\"])\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false, timeSrc: \"_start\")\n  |> map(fn: (r) => ({r with _field: \"wal\"}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         },
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "G",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_data_put_commit_us\" and (r._field == \"p50\"))\n  |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n  |> group(columns: [\"_field\"])\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"commit\"}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_data_put_commit_us\" and (r._field == \"p50\"))\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> group(columns: [\"_field\"])\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false, timeSrc: \"_start\")\n  |> map(fn: (r) => ({r with _field: \"commit\"}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         }
       ]
     },
@@ -1396,7 +1405,7 @@
       "description": "p99 time per PutChunk stage (max over the selected nodes and disks), not stacked. A stage far above the others (usually recv or fsync dat) is the bottleneck for the slow puts.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1442,74 +1451,74 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_data_put_recv_us\" and (r._field == \"p99\"))\n  |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n  |> group(columns: [\"_field\"])\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"recv\"}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_data_put_recv_us\" and (r._field == \"p99\"))\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> group(columns: [\"_field\"])\n  |> sort(columns: [\"_time\", \"_value\"], desc: true)\n  |> unique(column: \"_time\")\n  |> sort(columns: [\"_time\"])\n  |> map(fn: (r) => ({r with _field: \"recv\"}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         },
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "B",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_data_put_tmp_write_us\" and (r._field == \"p99\"))\n  |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n  |> group(columns: [\"_field\"])\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"tmp write\"}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_data_put_tmp_write_us\" and (r._field == \"p99\"))\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> group(columns: [\"_field\"])\n  |> sort(columns: [\"_time\", \"_value\"], desc: true)\n  |> unique(column: \"_time\")\n  |> sort(columns: [\"_time\"])\n  |> map(fn: (r) => ({r with _field: \"tmp write\"}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         },
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "C",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_data_put_hash_us\" and (r._field == \"p99\"))\n  |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n  |> group(columns: [\"_field\"])\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"hash\"}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_data_put_hash_us\" and (r._field == \"p99\"))\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> group(columns: [\"_field\"])\n  |> sort(columns: [\"_time\", \"_value\"], desc: true)\n  |> unique(column: \"_time\")\n  |> sort(columns: [\"_time\"])\n  |> map(fn: (r) => ({r with _field: \"hash\"}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         },
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "D",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_data_put_fsync_dat_us\" and (r._field == \"p99\"))\n  |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n  |> group(columns: [\"_field\"])\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"fsync dat\"}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_data_put_fsync_dat_us\" and (r._field == \"p99\"))\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> group(columns: [\"_field\"])\n  |> sort(columns: [\"_time\", \"_value\"], desc: true)\n  |> unique(column: \"_time\")\n  |> sort(columns: [\"_time\"])\n  |> map(fn: (r) => ({r with _field: \"fsync dat\"}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         },
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "E",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_data_put_rename_us\" and (r._field == \"p99\"))\n  |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n  |> group(columns: [\"_field\"])\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"rename\"}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_data_put_rename_us\" and (r._field == \"p99\"))\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> group(columns: [\"_field\"])\n  |> sort(columns: [\"_time\", \"_value\"], desc: true)\n  |> unique(column: \"_time\")\n  |> sort(columns: [\"_time\"])\n  |> map(fn: (r) => ({r with _field: \"rename\"}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         },
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "F",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_data_put_meta_us\" and (r._field == \"p99\"))\n  |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n  |> group(columns: [\"_field\"])\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"meta\"}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_data_put_meta_us\" and (r._field == \"p99\"))\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> group(columns: [\"_field\"])\n  |> sort(columns: [\"_time\", \"_value\"], desc: true)\n  |> unique(column: \"_time\")\n  |> sort(columns: [\"_time\"])\n  |> map(fn: (r) => ({r with _field: \"meta\"}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         },
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "H",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_data_put_wal_us\" and (r._field == \"p99\"))\n  |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n  |> group(columns: [\"_field\"])\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"wal\"}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_data_put_wal_us\" and (r._field == \"p99\"))\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> group(columns: [\"_field\"])\n  |> sort(columns: [\"_time\", \"_value\"], desc: true)\n  |> unique(column: \"_time\")\n  |> sort(columns: [\"_time\"])\n  |> map(fn: (r) => ({r with _field: \"wal\"}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         },
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "G",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_data_put_commit_us\" and (r._field == \"p99\"))\n  |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n  |> group(columns: [\"_field\"])\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"commit\"}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_data_put_commit_us\" and (r._field == \"p99\"))\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> group(columns: [\"_field\"])\n  |> sort(columns: [\"_time\", \"_value\"], desc: true)\n  |> unique(column: \"_time\")\n  |> sort(columns: [\"_time\"])\n  |> map(fn: (r) => ({r with _field: \"commit\"}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         }
       ]
     },
@@ -1520,7 +1529,7 @@
       "description": "Whole-call PutChunk latency per data node (mean p50, max p99 over its disks). A p99 far above p50 means a few slow puts, typically one slow disk or a congested link.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1566,11 +1575,11 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
-          "query": "base = from(bucket: \"${bucket}\")\n    |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n    |> filter(fn: (r) => r._measurement == \"dtfs_data_put_total_us\" and (r._field == \"p50\" or r._field == \"p99\"))\n    |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n    |> group(columns: [\"node\", \"_field\"])\n\nlo = base\n  |> filter(fn: (r) => r._field == \"p50\")\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\nhi = base\n  |> filter(fn: (r) => r._field == \"p99\")\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n\nunion(tables: [lo, hi])\n  |> map(fn: (r) => ({r with _field: r._field + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "lo = from(bucket: \"${bucket}\")\n    |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n    |> filter(fn: (r) => r._measurement == \"dtfs_data_put_total_us\" and r._field == \"p50\")\n    |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n    |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n\nhi = from(bucket: \"${bucket}\")\n    |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n    |> filter(fn: (r) => r._measurement == \"dtfs_data_put_total_us\" and r._field == \"p99\")\n    |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n    |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n\nunion(tables: [lo, hi])\n  |> map(fn: (r) => ({r with _field: r._field + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         }
       ]
     },
@@ -1581,7 +1590,7 @@
       "description": "p99 wait for a free put slot before a PutChunk starts. Non-zero waits mean the node is at its concurrent put limit.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1627,11 +1636,11 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_data_put_slot_wait_us\" and (r._field == \"p99\"))\n  |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n  |> group(columns: [\"node\", \"_field\"])\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"p99\" + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_data_put_slot_wait_us\" and (r._field == \"p99\"))\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"p99\" + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         }
       ]
     },
@@ -1642,7 +1651,7 @@
       "description": "Puts refused under memory pressure per second (left axis) and puts currently in flight (right axis). Shedding should stay at zero; it only happens when shed_threshold_pct is set and memory is tight.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1704,20 +1713,20 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_data_put_shed_total\" and r._field == \"value\")\n  |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> derivative(unit: 1s, nonNegative: true)\n  |> map(fn: (r) => ({r with _field: \"shed\" + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_data_put_shed_total\" and r._field == \"value\")\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> derivative(unit: 1s, nonNegative: true)\n  |> map(fn: (r) => ({r with _field: \"shed\" + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         },
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "B",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_data_put_inflight\" and r._field == \"value\")\n  |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"in flight\" + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_data_put_inflight\" and r._field == \"value\")\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"in flight\" + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         }
       ]
     },
@@ -1728,7 +1737,7 @@
       "description": "Chunk bytes written per second per data node, disk and tier. Shows which disks absorb the write load.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1773,11 +1782,11 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_data_put_bytes_total\" and r._field == \"value\")\n  |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> derivative(unit: 1s, nonNegative: true)\n  |> map(fn: (r) => ({r with _field: \"stored\" + \" \" + r.node + \" \" + r.disk + \" \" + r.tier}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_data_put_bytes_total\" and r._field == \"value\")\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> derivative(unit: 1s, nonNegative: true)\n  |> map(fn: (r) => ({r with _field: \"stored\" + \" \" + r.node + \" \" + r.disk + \" \" + r.tier}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         }
       ]
     },
@@ -1801,7 +1810,7 @@
       "description": "Chunks handled per AllocateChunks and CommitChunkLocations call (mean p50, max p99). Large calls amortise the Raft write; a p50 of 1 means every chunk pays a full Raft round trip.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1847,20 +1856,20 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
-          "query": "base = from(bucket: \"${bucket}\")\n    |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n    |> filter(fn: (r) => r._measurement == \"dtfs_write_alloc_chunks\" and (r._field == \"p50\" or r._field == \"p99\"))\n    |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n    |> group(columns: [\"node\", \"_field\"])\n\nlo = base\n  |> filter(fn: (r) => r._field == \"p50\")\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\nhi = base\n  |> filter(fn: (r) => r._field == \"p99\")\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n\nunion(tables: [lo, hi])\n  |> map(fn: (r) => ({r with _field: \"alloc\" + \" \" + r._field + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "lo = from(bucket: \"${bucket}\")\n    |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n    |> filter(fn: (r) => r._measurement == \"dtfs_write_alloc_chunks\" and r._field == \"p50\")\n    |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n    |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n\nhi = from(bucket: \"${bucket}\")\n    |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n    |> filter(fn: (r) => r._measurement == \"dtfs_write_alloc_chunks\" and r._field == \"p99\")\n    |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n    |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n\nunion(tables: [lo, hi])\n  |> map(fn: (r) => ({r with _field: \"alloc\" + \" \" + r._field + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         },
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "B",
           "hide": false,
-          "query": "base = from(bucket: \"${bucket}\")\n    |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n    |> filter(fn: (r) => r._measurement == \"dtfs_write_commit_chunks\" and (r._field == \"p50\" or r._field == \"p99\"))\n    |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n    |> group(columns: [\"node\", \"_field\"])\n\nlo = base\n  |> filter(fn: (r) => r._field == \"p50\")\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\nhi = base\n  |> filter(fn: (r) => r._field == \"p99\")\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n\nunion(tables: [lo, hi])\n  |> map(fn: (r) => ({r with _field: \"commit\" + \" \" + r._field + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "lo = from(bucket: \"${bucket}\")\n    |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n    |> filter(fn: (r) => r._measurement == \"dtfs_write_commit_chunks\" and r._field == \"p50\")\n    |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n    |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n\nhi = from(bucket: \"${bucket}\")\n    |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n    |> filter(fn: (r) => r._measurement == \"dtfs_write_commit_chunks\" and r._field == \"p99\")\n    |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n    |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n\nunion(tables: [lo, hi])\n  |> map(fn: (r) => ({r with _field: \"commit\" + \" \" + r._field + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         }
       ]
     },
@@ -1871,7 +1880,7 @@
       "description": "Rejected allocations and commits per second by reason, and write leases granted and denied. Rejects should be empty; denied leases mean two writers on one file.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1916,38 +1925,38 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_write_commit_rejects\" and r._field == \"value\")\n  |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> derivative(unit: 1s, nonNegative: true)\n  |> map(fn: (r) => ({r with _field: \"commit reject\" + \" \" + r.node + \" \" + r.reason}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_write_commit_rejects\" and r._field == \"value\")\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> derivative(unit: 1s, nonNegative: true)\n  |> map(fn: (r) => ({r with _field: \"commit reject\" + \" \" + r.node + \" \" + r.reason}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         },
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "B",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_write_alloc_rejects\" and r._field == \"value\")\n  |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> derivative(unit: 1s, nonNegative: true)\n  |> map(fn: (r) => ({r with _field: \"alloc reject\" + \" \" + r.node + \" \" + r.reason}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_write_alloc_rejects\" and r._field == \"value\")\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> derivative(unit: 1s, nonNegative: true)\n  |> map(fn: (r) => ({r with _field: \"alloc reject\" + \" \" + r.node + \" \" + r.reason}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         },
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "C",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_write_lease_granted\" and r._field == \"value\")\n  |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> derivative(unit: 1s, nonNegative: true)\n  |> map(fn: (r) => ({r with _field: \"lease granted\" + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_write_lease_granted\" and r._field == \"value\")\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> derivative(unit: 1s, nonNegative: true)\n  |> map(fn: (r) => ({r with _field: \"lease granted\" + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         },
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "D",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_write_lease_denied\" and r._field == \"value\")\n  |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> derivative(unit: 1s, nonNegative: true)\n  |> map(fn: (r) => ({r with _field: \"lease denied\" + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_write_lease_denied\" and r._field == \"value\")\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> derivative(unit: 1s, nonNegative: true)\n  |> map(fn: (r) => ({r with _field: \"lease denied\" + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         }
       ]
     },
@@ -1958,7 +1967,7 @@
       "description": "Compare raft log write (the log append plus fsync) with raft client write (the whole proposal to applied). If log write p99 is close to client write p99, the disk fsync dominates; if client write is much larger, the time goes to replication to followers or to apply. write or forward adds the hop to the leader on followers.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -2004,38 +2013,38 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_raft_client_write_us\" and (r._field == \"p99\"))\n  |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n  |> group(columns: [\"node\", \"_field\"])\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"client write p99\" + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_raft_client_write_us\" and (r._field == \"p99\"))\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"client write p99\" + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         },
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "B",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_raft_write_or_forward_us\" and (r._field == \"p99\"))\n  |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n  |> group(columns: [\"node\", \"_field\"])\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"write or forward p99\" + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_raft_write_or_forward_us\" and (r._field == \"p99\"))\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"write or forward p99\" + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         },
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "C",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_raft_log_write_us\" and (r._field == \"p99\"))\n  |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n  |> group(columns: [\"node\", \"_field\"])\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"log write p99\" + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_raft_log_write_us\" and (r._field == \"p99\"))\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"log write p99\" + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         },
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "D",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_raft_apply_us\" and (r._field == \"p99\"))\n  |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n  |> group(columns: [\"node\", \"_field\"])\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"apply p99\" + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_raft_apply_us\" and (r._field == \"p99\"))\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"apply p99\" + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         }
       ]
     },
@@ -2046,7 +2055,7 @@
       "description": "Entries per Raft log append (mean p50, max p99). Higher values mean the leader batches proposals, which amortises the fsync.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -2092,11 +2101,11 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
-          "query": "base = from(bucket: \"${bucket}\")\n    |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n    |> filter(fn: (r) => r._measurement == \"dtfs_raft_append_entries\" and (r._field == \"p50\" or r._field == \"p99\"))\n    |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n    |> group(columns: [\"node\", \"_field\"])\n\nlo = base\n  |> filter(fn: (r) => r._field == \"p50\")\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\nhi = base\n  |> filter(fn: (r) => r._field == \"p99\")\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n\nunion(tables: [lo, hi])\n  |> map(fn: (r) => ({r with _field: r._field + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "lo = from(bucket: \"${bucket}\")\n    |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n    |> filter(fn: (r) => r._measurement == \"dtfs_raft_append_entries\" and r._field == \"p50\")\n    |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n    |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n\nhi = from(bucket: \"${bucket}\")\n    |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n    |> filter(fn: (r) => r._measurement == \"dtfs_raft_append_entries\" and r._field == \"p99\")\n    |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n    |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n\nunion(tables: [lo, hi])\n  |> map(fn: (r) => ({r with _field: r._field + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         }
       ]
     },
@@ -2107,7 +2116,7 @@
       "description": "Bytes per Raft log append (mean p50, max p99). Together with the log write latency this shows the effective log fsync throughput.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -2153,41 +2162,31 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
-          "query": "base = from(bucket: \"${bucket}\")\n    |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n    |> filter(fn: (r) => r._measurement == \"dtfs_raft_append_bytes\" and (r._field == \"p50\" or r._field == \"p99\"))\n    |> filter(fn: (r) => contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}) and contains(value: r.node, set: ${node:json}))\n    |> group(columns: [\"node\", \"_field\"])\n\nlo = base\n  |> filter(fn: (r) => r._field == \"p50\")\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\nhi = base\n  |> filter(fn: (r) => r._field == \"p99\")\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n\nunion(tables: [lo, hi])\n  |> map(fn: (r) => ({r with _field: r._field + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "lo = from(bucket: \"${bucket}\")\n    |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n    |> filter(fn: (r) => r._measurement == \"dtfs_raft_append_bytes\" and r._field == \"p50\")\n    |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n    |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n\nhi = from(bucket: \"${bucket}\")\n    |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n    |> filter(fn: (r) => r._measurement == \"dtfs_raft_append_bytes\" and r._field == \"p99\")\n    |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n    |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n\nunion(tables: [lo, hi])\n  |> map(fn: (r) => ({r with _field: r._field + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         }
       ]
     }
   ],
-  "refresh": "30s",
+  "refresh": "",
   "schemaVersion": 41,
   "tags": [
     "dtfs",
-    "influxdb-v2"
+    "influxdb-v2",
+    "repo-managed"
   ],
   "templating": {
     "list": [
-      {
-        "name": "DS",
-        "label": "Datasource",
-        "type": "datasource",
-        "query": "influxdb",
-        "refresh": 1,
-        "current": {},
-        "options": [],
-        "regex": "",
-        "hide": 0
-      },
       {
         "name": "bucket",
         "label": "Bucket",
         "type": "query",
         "datasource": {
           "type": "influxdb",
-          "uid": "${DS}"
+          "uid": "${DS_INFLUXDB}"
         },
         "query": "buckets()\n  |> filter(fn: (r) => r.name !~ /^_/)\n  |> rename(columns: {name: \"_value\"})\n  |> keep(columns: [\"_value\"])",
         "refresh": 1,
@@ -2206,10 +2205,10 @@
         "type": "query",
         "datasource": {
           "type": "influxdb",
-          "uid": "${DS}"
+          "uid": "${DS_INFLUXDB}"
         },
-        "query": "import \"influxdata/influxdb/schema\"\n\nschema.tagValues(bucket: \"${bucket}\", tag: \"dc\", predicate: (r) => r._measurement =~ /^dtfs_/, start: -1d)",
-        "definition": "import \"influxdata/influxdb/schema\"\n\nschema.tagValues(bucket: \"${bucket}\", tag: \"dc\", predicate: (r) => r._measurement =~ /^dtfs_/, start: -1d)",
+        "query": "import \"influxdata/influxdb/schema\"\n\nschema.tagValues(bucket: \"${bucket}\", tag: \"dc\", predicate: (r) => r._measurement =~ /^dtfs_/, start: v.timeRangeStart)",
+        "definition": "import \"influxdata/influxdb/schema\"\n\nschema.tagValues(bucket: \"${bucket}\", tag: \"dc\", predicate: (r) => r._measurement =~ /^dtfs_/, start: v.timeRangeStart)",
         "refresh": 2,
         "sort": 1,
         "multi": true,
@@ -2221,7 +2220,8 @@
         },
         "options": [],
         "regex": "",
-        "hide": 0
+        "hide": 0,
+        "allValue": ".*"
       },
       {
         "name": "role",
@@ -2229,10 +2229,10 @@
         "type": "query",
         "datasource": {
           "type": "influxdb",
-          "uid": "${DS}"
+          "uid": "${DS_INFLUXDB}"
         },
-        "query": "import \"influxdata/influxdb/schema\"\n\nschema.tagValues(bucket: \"${bucket}\", tag: \"role\", predicate: (r) => r._measurement =~ /^dtfs_/ and contains(value: r.dc, set: ${dc:json}), start: -1d)",
-        "definition": "import \"influxdata/influxdb/schema\"\n\nschema.tagValues(bucket: \"${bucket}\", tag: \"role\", predicate: (r) => r._measurement =~ /^dtfs_/ and contains(value: r.dc, set: ${dc:json}), start: -1d)",
+        "query": "import \"influxdata/influxdb/schema\"\n\nschema.tagValues(bucket: \"${bucket}\", tag: \"role\", predicate: (r) => r._measurement =~ /^dtfs_/ and r.dc =~ /^${dc:regex}$/, start: v.timeRangeStart)",
+        "definition": "import \"influxdata/influxdb/schema\"\n\nschema.tagValues(bucket: \"${bucket}\", tag: \"role\", predicate: (r) => r._measurement =~ /^dtfs_/ and r.dc =~ /^${dc:regex}$/, start: v.timeRangeStart)",
         "refresh": 2,
         "sort": 1,
         "multi": true,
@@ -2244,7 +2244,8 @@
         },
         "options": [],
         "regex": "",
-        "hide": 0
+        "hide": 0,
+        "allValue": ".*"
       },
       {
         "name": "node",
@@ -2252,10 +2253,10 @@
         "type": "query",
         "datasource": {
           "type": "influxdb",
-          "uid": "${DS}"
+          "uid": "${DS_INFLUXDB}"
         },
-        "query": "import \"influxdata/influxdb/schema\"\n\nschema.tagValues(bucket: \"${bucket}\", tag: \"node\", predicate: (r) => r._measurement =~ /^dtfs_/ and contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}), start: -1d)",
-        "definition": "import \"influxdata/influxdb/schema\"\n\nschema.tagValues(bucket: \"${bucket}\", tag: \"node\", predicate: (r) => r._measurement =~ /^dtfs_/ and contains(value: r.dc, set: ${dc:json}) and contains(value: r.role, set: ${role:json}), start: -1d)",
+        "query": "import \"influxdata/influxdb/schema\"\n\nschema.tagValues(bucket: \"${bucket}\", tag: \"node\", predicate: (r) => r._measurement =~ /^dtfs_/ and r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/, start: v.timeRangeStart)",
+        "definition": "import \"influxdata/influxdb/schema\"\n\nschema.tagValues(bucket: \"${bucket}\", tag: \"node\", predicate: (r) => r._measurement =~ /^dtfs_/ and r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/, start: v.timeRangeStart)",
         "refresh": 2,
         "sort": 1,
         "multi": true,
@@ -2267,17 +2268,17 @@
         },
         "options": [],
         "regex": "",
-        "hide": 0
+        "hide": 0,
+        "allValue": ".*"
       }
     ]
   },
   "time": {
-    "from": "now-1h",
+    "from": "now-6h",
     "to": "now"
   },
   "timepicker": {},
   "timezone": "browser",
   "title": "DTFS write path",
-  "uid": "dtfs-write-path-v2",
-  "version": 1
+  "uid": "dtfs-write-path-v2"
 }

@@ -1,4 +1,14 @@
 {
+  "__inputs": [
+    {
+      "name": "DS_INFLUXDB",
+      "label": "InfluxDB",
+      "description": "InfluxDB v1 (InfluxQL)",
+      "type": "datasource",
+      "pluginId": "influxdb",
+      "pluginName": "InfluxDB"
+    }
+  ],
   "annotations": {
     "list": []
   },
@@ -43,7 +53,7 @@
       "description": "Pressure level of each manager and data node: green normal, yellow warn (caches shrink), red shed (puts refused). Anything not green for long needs attention.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -115,7 +125,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -127,7 +137,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "B",
           "hide": false,
@@ -145,7 +155,7 @@
       "description": "Latest resident memory of each manager and data node. Compare with the cap and thresholds in the Memory section; the percent-of-budget ratio needs a join across measurements that InfluxQL cannot express.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -181,7 +191,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -193,7 +203,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "B",
           "hide": false,
@@ -211,7 +221,7 @@
       "description": "Metrics batches dropped from a full push queue over the selected range, all nodes and servers. 0 is normal; any drop means points were lost, see the Metrics pipeline section.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -259,11 +269,11 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
-          "query": "SELECT sum(\"s\") AS \"x\" FROM (SELECT spread(\"value\") AS \"s\" FROM \"dtfs_metrics_dropped_batches\" WHERE $timeFilter AND \"dc\" =~ /^$dc$/ AND \"role\" =~ /^$role$/ AND \"node\" =~ /^$node$/ GROUP BY \"node\", \"server\") WHERE $timeFilter",
+          "query": "SELECT sum(\"s\") AS \"x\" FROM (SELECT non_negative_difference(last(\"value\")) AS \"s\" FROM \"dtfs_metrics_dropped_batches\" WHERE $timeFilter AND \"dc\" =~ /^$dc$/ AND \"role\" =~ /^$role$/ AND \"node\" =~ /^$node$/ GROUP BY time($__interval), \"node\", \"server\") WHERE $timeFilter",
           "rawQuery": true,
           "resultFormat": "time_series",
           "alias": "dropped"
@@ -277,7 +287,7 @@
       "description": "PushMetrics batches a manager refused over the selected range (auth, no servers, bad encoding, too large, bad line). 0 is normal; any rejection means proxy-mode nodes are losing metrics.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -325,11 +335,11 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
-          "query": "SELECT sum(\"s\") AS \"x\" FROM (SELECT spread(\"value\") AS \"s\" FROM \"dtfs_metrics_proxy_rejected\" WHERE $timeFilter AND \"dc\" =~ /^$dc$/ AND \"role\" =~ /^$role$/ AND \"node\" =~ /^$node$/ GROUP BY \"node\", \"reason\") WHERE $timeFilter",
+          "query": "SELECT sum(\"s\") AS \"x\" FROM (SELECT non_negative_difference(last(\"value\")) AS \"s\" FROM \"dtfs_metrics_proxy_rejected\" WHERE $timeFilter AND \"dc\" =~ /^$dc$/ AND \"role\" =~ /^$role$/ AND \"node\" =~ /^$node$/ GROUP BY time($__interval), \"node\", \"reason\") WHERE $timeFilter",
           "rawQuery": true,
           "resultFormat": "time_series",
           "alias": "rejected"
@@ -356,7 +366,7 @@
       "description": "Resident memory of each manager against its hard cap and the warn and shed thresholds. RSS should stay below warn; crossing shed makes the manager refuse new work.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -398,7 +408,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -410,7 +420,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "B",
           "hide": false,
@@ -422,7 +432,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "C",
           "hide": false,
@@ -434,7 +444,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "D",
           "hide": false,
@@ -452,7 +462,7 @@
       "description": "Resident memory of each data node against its memory cap. Steady growth towards the cap means the node will start shedding puts.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -494,7 +504,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -506,7 +516,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "B",
           "hide": false,
@@ -537,7 +547,7 @@
       "description": "Bytes held in the FUSE readahead cache against its budget. Sitting at the budget is normal while streaming; the budget shrinking means memory pressure.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -578,7 +588,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -590,7 +600,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "B",
           "hide": false,
@@ -608,7 +618,7 @@
       "description": "FUSE on-disk cache size against its configured maximum. Staying at max is normal for a busy cache.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -649,7 +659,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -661,7 +671,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "B",
           "hide": false,
@@ -679,7 +689,7 @@
       "description": "Buffered unwritten bytes against the dirty cap. Reaching the cap blocks writers (see write cap waits).",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -720,7 +730,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -732,7 +742,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "B",
           "hide": false,
@@ -750,7 +760,7 @@
       "description": "Number of cached metadata entries per FUSE client. A bounded plateau is normal.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -791,7 +801,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -809,7 +819,7 @@
       "description": "How often writers blocked at the dirty cap, per second. Non-zero means writes are limited by upload speed or the cap.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -850,7 +860,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -868,7 +878,7 @@
       "description": "p99 of the time writers were blocked at the dirty cap. Rising values mean slow uploads or a too small cap.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -910,7 +920,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -928,7 +938,7 @@
       "description": "Puts refused by a data node under memory pressure, per second. Anything above 0 means the node is in the shed level.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -969,7 +979,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -987,7 +997,7 @@
       "description": "p99 wait for a free put slot on a data node. Rising values mean puts queue behind the concurrency limit.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1029,7 +1039,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -1060,7 +1070,7 @@
       "description": "Batches dropped from a full push queue (server=proxy in proxy mode). Should be flat zero; drops mean the metrics server or proxy path is down or slow.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1101,7 +1111,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -1119,7 +1129,7 @@
       "description": "PushMetrics batches a manager refused, by reason. Should be flat zero; auth means a wrong secret, no_servers a manager without a metrics server.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1160,7 +1170,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -1178,7 +1188,7 @@
       "description": "PushMetrics batches a manager accepted from data nodes and FUSE clients in proxy mode. Zero while proxy nodes run means the proxy path is down.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1219,7 +1229,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -1237,7 +1247,7 @@
       "description": "Bytes pushed through the proxy: sent is the (gzip) payload a data or FUSE node got accepted, received is what a manager accepted. They should track each other.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1278,7 +1288,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -1290,7 +1300,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "B",
           "hide": false,
@@ -1321,7 +1331,7 @@
       "description": "Nodes per health state as seen by each manager. Healthy should hold the full node count; others should be zero.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1362,7 +1372,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -1380,7 +1390,7 @@
       "description": "1 for a data disk flagged failed. Should be flat zero.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1421,7 +1431,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -1439,7 +1449,7 @@
       "description": "Data node heartbeats that failed or were refused by the manager, per second. Should be zero; sustained values mean the node is marked unhealthy.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1480,7 +1490,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -1492,7 +1502,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "B",
           "hide": false,
@@ -1504,32 +1514,22 @@
       ]
     }
   ],
-  "refresh": "30s",
+  "refresh": "",
   "schemaVersion": 41,
   "tags": [
     "dtfs",
-    "influxdb-v1"
+    "influxdb-v1",
+    "repo-managed"
   ],
   "templating": {
     "list": [
-      {
-        "name": "DS",
-        "label": "Datasource",
-        "type": "datasource",
-        "query": "influxdb",
-        "refresh": 1,
-        "current": {},
-        "options": [],
-        "regex": "",
-        "hide": 0
-      },
       {
         "name": "dc",
         "label": "DC",
         "type": "query",
         "datasource": {
           "type": "influxdb",
-          "uid": "${DS}"
+          "uid": "${DS_INFLUXDB}"
         },
         "query": "SHOW TAG VALUES WITH KEY = \"dc\"",
         "definition": "SHOW TAG VALUES WITH KEY = \"dc\"",
@@ -1553,7 +1553,7 @@
         "type": "query",
         "datasource": {
           "type": "influxdb",
-          "uid": "${DS}"
+          "uid": "${DS_INFLUXDB}"
         },
         "query": "SHOW TAG VALUES WITH KEY = \"role\" WHERE \"dc\" =~ /^$dc$/",
         "definition": "SHOW TAG VALUES WITH KEY = \"role\" WHERE \"dc\" =~ /^$dc$/",
@@ -1577,7 +1577,7 @@
         "type": "query",
         "datasource": {
           "type": "influxdb",
-          "uid": "${DS}"
+          "uid": "${DS_INFLUXDB}"
         },
         "query": "SHOW TAG VALUES WITH KEY = \"node\" WHERE \"dc\" =~ /^$dc$/ AND \"role\" =~ /^$role$/",
         "definition": "SHOW TAG VALUES WITH KEY = \"node\" WHERE \"dc\" =~ /^$dc$/ AND \"role\" =~ /^$role$/",
@@ -1598,12 +1598,11 @@
     ]
   },
   "time": {
-    "from": "now-1h",
+    "from": "now-6h",
     "to": "now"
   },
   "timepicker": {},
   "timezone": "browser",
   "title": "DTFS memory and health",
-  "uid": "dtfs-memory-health-v1",
-  "version": 1
+  "uid": "dtfs-memory-health-v1"
 }

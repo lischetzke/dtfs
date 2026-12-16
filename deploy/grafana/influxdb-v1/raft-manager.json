@@ -1,4 +1,14 @@
 {
+  "__inputs": [
+    {
+      "name": "DS_INFLUXDB",
+      "label": "InfluxDB",
+      "description": "InfluxDB v1 (InfluxQL)",
+      "type": "datasource",
+      "pluginId": "influxdb",
+      "pluginName": "InfluxDB"
+    }
+  ],
   "annotations": {
     "list": []
   },
@@ -43,7 +53,7 @@
       "description": "One lane per manager: green is the Raft leader, blue a follower. Exactly one lane should be green at any time; flapping lanes mean repeated elections. Green = leader, blue = follower.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -111,7 +121,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -129,7 +139,7 @@
       "description": "Minimum of raft_has_leader over the selected managers: YES while every manager sees a leader, NO as soon as one does not (election in progress or no quorum).",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -195,7 +205,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -213,7 +223,7 @@
       "description": "Leader changes seen over the selected time range (largest count among the selected managers). 0 is normal; a few mean restarts or elections, many mean an unstable cluster.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -268,11 +278,11 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
-          "query": "SELECT max(\"s\") AS \"s\" FROM (SELECT spread(\"value\") AS \"s\" FROM \"dtfs_raft_leader_changes\" WHERE $timeFilter AND \"dc\" =~ /^$dc$/ AND \"node\" =~ /^$node$/ GROUP BY \"node\") WHERE $timeFilter",
+          "query": "SELECT max(\"s\") AS \"s\" FROM (SELECT sum(\"d\") AS \"s\" FROM (SELECT non_negative_difference(last(\"value\")) AS \"d\" FROM \"dtfs_raft_leader_changes\" WHERE $timeFilter AND \"dc\" =~ /^$dc$/ AND \"node\" =~ /^$node$/ GROUP BY time($__interval), \"node\") GROUP BY \"node\") WHERE $timeFilter",
           "rawQuery": true,
           "resultFormat": "time_series",
           "alias": "leader changes"
@@ -286,7 +296,7 @@
       "description": "p99 of the Raft log append plus fsync (worst selected manager). Compare with Client write p99: if fsync is most of it, deferring the fsync would pay off.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -341,7 +351,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -359,7 +369,7 @@
       "description": "p99 of a client_write on the local Raft, from proposal to applied (worst selected manager). This is the end-to-end cost of one metadata mutation.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -414,7 +424,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -432,7 +442,7 @@
       "description": "Largest follower lag in log entries across all peers, reported by the leader. Near 0 is normal; a growing value means a follower is slow, partitioned or down.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -487,7 +497,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -518,7 +528,7 @@
       "description": "Median Raft log append plus fsync (orange) against the median end-to-end client write (blue), per manager. The gap is apply, replication and waiting; when the orange line is close to the blue one the fsync dominates a write.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -596,7 +606,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -608,7 +618,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "B",
           "hide": false,
@@ -626,7 +636,7 @@
       "description": "Tail latency of the Raft log append plus fsync (orange) against the end-to-end client write (blue), per manager. p50 uses the mean of the per-interval p50, p99 the maximum of the per-interval p99. Spikes in orange that carry the blue line up point at disk fsync stalls.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -704,7 +714,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -716,7 +726,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "B",
           "hide": false,
@@ -734,7 +744,7 @@
       "description": "p99 time to apply one log entry to the state machine and to persist a vote, per manager. Apply should stay far below the client write latency; vote writes only happen during elections.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -781,7 +791,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -793,7 +803,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "B",
           "hide": false,
@@ -811,7 +821,7 @@
       "description": "p99 number of log entries written per append, per manager. Higher values mean the leader batches many proposals into one fsync; always 1 means no batching.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -859,7 +869,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -877,7 +887,7 @@
       "description": "p99 size of one Raft log append, per manager. Large appends take longer to write and fsync.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -924,7 +934,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -942,7 +952,7 @@
       "description": "Last log index minus last applied index of each manager. 0 or a few entries is normal; a lag that keeps growing means the state machine cannot keep up.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -989,7 +999,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -1007,7 +1017,7 @@
       "description": "Leader's last log index minus the matched index of each follower. `peer` is the numeric Raft node id, not a hostname. A former leader keeps exporting 0 for its peers, so each line is the maximum over the selected managers. Near 0 is normal; a growing line is a slow or unreachable follower.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1054,7 +1064,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -1072,7 +1082,7 @@
       "description": "Milliseconds since the leader last heard from a quorum (0 on non-leaders, so the maximum over managers is shown). Stays near the heartbeat interval; values reaching the election timeout predict a new election.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1118,7 +1128,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -1136,7 +1146,7 @@
       "description": "Current Raft term per manager. All managers share one term; a rising term means elections took place.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1183,7 +1193,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -1201,7 +1211,7 @@
       "description": "Rate of leader changes seen by each manager. Zero is normal; bursts mean elections.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1247,7 +1257,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -1278,7 +1288,7 @@
       "description": "Requests per second of each gRPC method, summed over the selected managers. Shows the mix of client, scheduler and Raft transport traffic.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1324,7 +1334,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -1342,7 +1352,7 @@
       "description": "p99 handler latency of each gRPC method, maximum over the selected managers. Long-polling or streaming methods are naturally slow; look for methods that got slower than usual.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1389,7 +1399,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -1407,7 +1417,7 @@
       "description": "gRPC calls that returned an error per second, by method and status code, summed over the selected managers. Normal is an empty graph or rare NotFound; sustained Unavailable or Internal needs attention.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1453,7 +1463,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -1471,7 +1481,7 @@
       "description": "Calls currently being handled, per method, summed over the selected managers. A value that stays high means handlers are blocked.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1518,7 +1528,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -1536,7 +1546,7 @@
       "description": "REST requests per second by route and status class, summed over the selected managers. 2xx is normal; 4xx and 5xx lines show failing callers.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1582,7 +1592,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -1600,7 +1610,7 @@
       "description": "p99 REST handler latency per route, maximum over the selected managers. Dashboard and CLI polling routes should stay in the low milliseconds.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1647,7 +1657,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -1678,7 +1688,7 @@
       "description": "p99 of a write forwarded from a follower to the leader (forward), and of a write served locally or forwarded (write or forward), per manager. The forward line is the network plus leader cost followers pay on top of a local write.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1725,7 +1735,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -1737,7 +1747,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "B",
           "hide": false,
@@ -1755,7 +1765,7 @@
       "description": "Writes forwarded by a follower (by request type), received by the leader, and failed forwards per second, per manager. Failed forwards should be zero; they appear during elections.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1801,7 +1811,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -1813,7 +1823,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "B",
           "hide": false,
@@ -1825,7 +1835,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "C",
           "hide": false,
@@ -1856,7 +1866,7 @@
       "description": "Repair, replication and anchor-lag tasks created per second by kind (leader only). Steady near zero when the cluster is healthy; bursts follow node loss or new writes.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1902,7 +1912,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -1920,7 +1930,7 @@
       "description": "Finished tasks per second by status. `done` should track created; any `failed` rate needs a look at the scheduler logs.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1966,7 +1976,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -1984,7 +1994,7 @@
       "description": "Outcomes of replication scheduling per second, and how often the repair budget ran out. Occasional budget hits are normal during a large repair; permanent ones mean the budget is too small.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -2030,7 +2040,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -2042,7 +2052,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "B",
           "hide": false,
@@ -2060,7 +2070,7 @@
       "description": "p99 duration of one scheduler, tiering, pre-cache, capacity-evict, retention and orphan-reap run (leader only, maximum over managers). Should stay well below the tick interval.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -2107,7 +2117,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -2119,7 +2129,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "B",
           "hide": false,
@@ -2131,7 +2141,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "C",
           "hide": false,
@@ -2143,7 +2153,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "D",
           "hide": false,
@@ -2155,7 +2165,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "E",
           "hide": false,
@@ -2167,7 +2177,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "F",
           "hide": false,
@@ -2185,7 +2195,7 @@
       "description": "Cache copies scheduled by the promote and pre-cache planners (by target DC), fill-on-read registrations (by reader DC) and cache copies removed (by reason), per second. Shows how actively the cache is churning.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -2231,7 +2241,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -2243,7 +2253,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "B",
           "hide": false,
@@ -2255,7 +2265,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "C",
           "hide": false,
@@ -2267,7 +2277,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "D",
           "hide": false,
@@ -2285,7 +2295,7 @@
       "description": "Bytes per second scheduled by pre-cache and registered by fill-on-read. Compare with the WAN link budget; sustained peaks near the link speed starve other traffic.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -2331,7 +2341,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -2343,7 +2353,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "B",
           "hide": false,
@@ -2374,7 +2384,7 @@
       "description": "Orphan reap runs (by result), candidate chunks found and chunks removed per second. Zero most of the time; chunks should follow candidates after the grace period.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -2420,7 +2430,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -2432,7 +2442,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "B",
           "hide": false,
@@ -2444,7 +2454,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "C",
           "hide": false,
@@ -2462,7 +2472,7 @@
       "description": "Bytes freed per second by orphan reaping. Zero most of the time; bursts follow deleted files after the grace period.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -2508,7 +2518,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -2516,6 +2526,112 @@
           "rawQuery": true,
           "resultFormat": "time_series",
           "alias": "freed"
+        }
+      ]
+    },
+    {
+      "id": 43,
+      "type": "timeseries",
+      "title": "Orphan reap waiting and candidates",
+      "description": "Last orphan reap run of each manager (only the leader reports, followers show 0): chunks of deleted files still inside the grace period (waiting chunks, left axis), their bytes (waiting bytes) and the bytes of chunks past the grace that the run reaps or would reap (candidate bytes), both on the right axis. Waiting bytes fall to 0 when the grace ends; a byte total reads 0 when a data node did not report chunk sizes.",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "${DS_INFLUXDB}"
+      },
+      "interval": "10s",
+      "gridPos": {
+        "h": 9,
+        "w": 24,
+        "x": 0,
+        "y": 145
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "gradientMode": "opacity",
+            "showPoints": "never",
+            "spanNulls": 30000,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          },
+          "decimals": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*bytes.*"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bytes"
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ],
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "${DS_INFLUXDB}"
+          },
+          "refId": "A",
+          "hide": false,
+          "query": "SELECT mean(\"value\") AS \"v\" FROM \"dtfs_orphan_reap_waiting_chunks\" WHERE $timeFilter AND \"dc\" =~ /^$dc$/ AND \"node\" =~ /^$node$/ GROUP BY time($__interval), \"node\" fill(null)",
+          "rawQuery": true,
+          "resultFormat": "time_series",
+          "alias": "waiting chunks $tag_node"
+        },
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "${DS_INFLUXDB}"
+          },
+          "refId": "B",
+          "hide": false,
+          "query": "SELECT mean(\"value\") AS \"v\" FROM \"dtfs_orphan_reap_waiting_bytes\" WHERE $timeFilter AND \"dc\" =~ /^$dc$/ AND \"node\" =~ /^$node$/ GROUP BY time($__interval), \"node\" fill(null)",
+          "rawQuery": true,
+          "resultFormat": "time_series",
+          "alias": "waiting bytes $tag_node"
+        },
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "${DS_INFLUXDB}"
+          },
+          "refId": "C",
+          "hide": false,
+          "query": "SELECT mean(\"value\") AS \"v\" FROM \"dtfs_orphan_reap_candidate_bytes\" WHERE $timeFilter AND \"dc\" =~ /^$dc$/ AND \"node\" =~ /^$node$/ GROUP BY time($__interval), \"node\" fill(null)",
+          "rawQuery": true,
+          "resultFormat": "time_series",
+          "alias": "candidate bytes $tag_node"
         }
       ]
     },
@@ -2529,7 +2645,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 145
+        "y": 154
       }
     },
     {
@@ -2539,14 +2655,14 @@
       "description": "Number of files and of registered nodes in the replicated state machine (every manager reports the same values; maximum shown). A sudden drop in files is a red flag.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
         "h": 9,
         "w": 12,
         "x": 0,
-        "y": 146
+        "y": 155
       },
       "fieldConfig": {
         "defaults": {
@@ -2586,7 +2702,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -2598,7 +2714,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "B",
           "hide": false,
@@ -2616,14 +2732,14 @@
       "description": "Registered nodes per health state. All nodes healthy is normal; suspect or down nodes start repair.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
         "h": 9,
         "w": 12,
         "x": 12,
-        "y": 146
+        "y": 155
       },
       "fieldConfig": {
         "defaults": {
@@ -2663,7 +2779,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -2681,14 +2797,14 @@
       "description": "Node health transitions per minute by target state, summed over managers. Flapping nodes show up as repeated transitions.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
         "h": 9,
         "w": 24,
         "x": 0,
-        "y": 155
+        "y": 164
       },
       "fieldConfig": {
         "defaults": {
@@ -2727,7 +2843,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -2739,32 +2855,22 @@
       ]
     }
   ],
-  "refresh": "30s",
+  "refresh": "",
   "schemaVersion": 41,
   "tags": [
     "dtfs",
-    "influxdb-v1"
+    "influxdb-v1",
+    "repo-managed"
   ],
   "templating": {
     "list": [
-      {
-        "name": "DS",
-        "label": "Datasource",
-        "type": "datasource",
-        "query": "influxdb",
-        "refresh": 1,
-        "current": {},
-        "options": [],
-        "regex": "",
-        "hide": 0
-      },
       {
         "name": "dc",
         "label": "DC",
         "type": "query",
         "datasource": {
           "type": "influxdb",
-          "uid": "${DS}"
+          "uid": "${DS_INFLUXDB}"
         },
         "query": "SHOW TAG VALUES FROM \"dtfs_raft_is_leader\" WITH KEY = \"dc\"",
         "definition": "SHOW TAG VALUES FROM \"dtfs_raft_is_leader\" WITH KEY = \"dc\"",
@@ -2788,7 +2894,7 @@
         "type": "query",
         "datasource": {
           "type": "influxdb",
-          "uid": "${DS}"
+          "uid": "${DS_INFLUXDB}"
         },
         "query": "SHOW TAG VALUES FROM \"dtfs_raft_is_leader\" WITH KEY = \"node\" WHERE \"dc\" =~ /^$dc$/",
         "definition": "SHOW TAG VALUES FROM \"dtfs_raft_is_leader\" WITH KEY = \"node\" WHERE \"dc\" =~ /^$dc$/",
@@ -2809,12 +2915,11 @@
     ]
   },
   "time": {
-    "from": "now-1h",
+    "from": "now-6h",
     "to": "now"
   },
   "timepicker": {},
   "timezone": "browser",
   "title": "DTFS Raft and manager",
-  "uid": "dtfs-raft-manager-v1",
-  "version": 1
+  "uid": "dtfs-raft-manager-v1"
 }

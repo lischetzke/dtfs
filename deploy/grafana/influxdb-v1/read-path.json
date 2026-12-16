@@ -1,4 +1,14 @@
 {
+  "__inputs": [
+    {
+      "name": "DS_INFLUXDB",
+      "label": "InfluxDB",
+      "description": "InfluxDB v1 (InfluxQL)",
+      "type": "datasource",
+      "pluginId": "influxdb",
+      "pluginName": "InfluxDB"
+    }
+  ],
   "annotations": {
     "list": []
   },
@@ -22,41 +32,30 @@
       "url": ""
     }
   ],
-  "refresh": "30s",
+  "refresh": "",
   "schemaVersion": 41,
   "tags": [
     "dtfs",
-    "influxdb-v1"
+    "influxdb-v1",
+    "repo-managed"
   ],
   "time": {
-    "from": "now-1h",
+    "from": "now-6h",
     "to": "now"
   },
   "timepicker": {},
   "timezone": "browser",
   "title": "DTFS read path",
   "uid": "dtfs-read-path-v1",
-  "version": 1,
   "templating": {
     "list": [
-      {
-        "name": "DS",
-        "label": "Datasource",
-        "type": "datasource",
-        "query": "influxdb",
-        "refresh": 1,
-        "current": {},
-        "options": [],
-        "regex": "",
-        "hide": 0
-      },
       {
         "name": "dc",
         "label": "DC",
         "type": "query",
         "datasource": {
           "type": "influxdb",
-          "uid": "${DS}"
+          "uid": "${DS_INFLUXDB}"
         },
         "query": "SHOW TAG VALUES WITH KEY = \"dc\"",
         "definition": "SHOW TAG VALUES WITH KEY = \"dc\"",
@@ -80,7 +79,7 @@
         "type": "query",
         "datasource": {
           "type": "influxdb",
-          "uid": "${DS}"
+          "uid": "${DS_INFLUXDB}"
         },
         "query": "SHOW TAG VALUES WITH KEY = \"role\" WHERE \"dc\" =~ /^$dc$/",
         "definition": "SHOW TAG VALUES WITH KEY = \"role\" WHERE \"dc\" =~ /^$dc$/",
@@ -104,7 +103,7 @@
         "type": "query",
         "datasource": {
           "type": "influxdb",
-          "uid": "${DS}"
+          "uid": "${DS_INFLUXDB}"
         },
         "query": "SHOW TAG VALUES WITH KEY = \"node\" WHERE \"dc\" =~ /^$dc$/ AND \"role\" =~ /^$role$/",
         "definition": "SHOW TAG VALUES WITH KEY = \"node\" WHERE \"dc\" =~ /^$dc$/ AND \"role\" =~ /^$role$/",
@@ -145,7 +144,7 @@
       "description": "Bytes per second the FUSE clients fetch from data nodes (cache hits excluded), summed over the selection. Should follow the number of active streams.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -158,7 +157,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -208,7 +207,7 @@
       "description": "Chunk reads over the selected range that no client cache served and had to go to a data node. A high count with slow reads means readahead is not keeping up.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -221,14 +220,14 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
           "rawQuery": true,
           "resultFormat": "time_series",
           "alias": "misses",
-          "query": "SELECT sum(\"s\") AS \"total\" FROM (SELECT spread(\"value\") AS \"s\" FROM \"dtfs_fuse_chunk_cache_misses\" WHERE $timeFilter AND \"dc\" =~ /^$dc$/ AND \"role\" =~ /^$role$/ AND \"node\" =~ /^$node$/ GROUP BY \"node\") WHERE $timeFilter"
+          "query": "SELECT sum(\"s\") AS \"total\" FROM (SELECT non_negative_difference(last(\"value\")) AS \"s\" FROM \"dtfs_fuse_chunk_cache_misses\" WHERE $timeFilter AND \"dc\" =~ /^$dc$/ AND \"role\" =~ /^$role$/ AND \"node\" =~ /^$node$/ GROUP BY time($__interval), \"node\") WHERE $timeFilter"
         }
       ],
       "fieldConfig": {
@@ -270,7 +269,7 @@
       "description": "Failed FUSE operations over the selected range. Anything above 0 means a player may have seen an I/O error; see the errno panel. ENOENT and EEXIST are left out: a lookup of a missing name or a create of an existing one is a normal answer, not a failure (the errno panels show them).",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -283,14 +282,14 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
           "rawQuery": true,
           "resultFormat": "time_series",
           "alias": "errors",
-          "query": "SELECT sum(\"s\") AS \"total\" FROM (SELECT spread(\"value\") AS \"s\" FROM \"dtfs_fuse_op_errors\" WHERE $timeFilter AND \"dc\" =~ /^$dc$/ AND \"role\" =~ /^$role$/ AND \"node\" =~ /^$node$/ AND \"errno\" !~ /^(ENOENT|EEXIST)$/ GROUP BY \"node\", \"op\", \"errno\") WHERE $timeFilter"
+          "query": "SELECT sum(\"s\") AS \"total\" FROM (SELECT non_negative_difference(last(\"value\")) AS \"s\" FROM \"dtfs_fuse_op_errors\" WHERE $timeFilter AND \"dc\" =~ /^$dc$/ AND \"role\" =~ /^$role$/ AND \"node\" =~ /^$node$/ AND \"errno\" !~ /^(ENOENT|EEXIST)$/ GROUP BY time($__interval), \"node\", \"op\", \"errno\") WHERE $timeFilter"
         }
       ],
       "fieldConfig": {
@@ -336,7 +335,7 @@
       "description": "Failed chunk fetches from data nodes over the selected range. Each one costs a failover to another replica; 0 is normal.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -349,14 +348,14 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
           "rawQuery": true,
           "resultFormat": "time_series",
           "alias": "failures",
-          "query": "SELECT sum(\"s\") AS \"total\" FROM (SELECT spread(\"value\") AS \"s\" FROM \"dtfs_fuse_get_chunk_failures\" WHERE $timeFilter AND \"dc\" =~ /^$dc$/ AND \"role\" =~ /^$role$/ AND \"node\" =~ /^$node$/ GROUP BY \"node\", \"tier\", \"src_dc\") WHERE $timeFilter"
+          "query": "SELECT sum(\"s\") AS \"total\" FROM (SELECT non_negative_difference(last(\"value\")) AS \"s\" FROM \"dtfs_fuse_get_chunk_failures\" WHERE $timeFilter AND \"dc\" =~ /^$dc$/ AND \"role\" =~ /^$role$/ AND \"node\" =~ /^$node$/ GROUP BY time($__interval), \"node\", \"tier\", \"src_dc\") WHERE $timeFilter"
         }
       ],
       "fieldConfig": {
@@ -402,7 +401,7 @@
       "description": "Reads that had to switch replica (integrity, timeout or error) over the selected range. 0 is normal; any value costs the stream latency.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -415,14 +414,14 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
           "rawQuery": true,
           "resultFormat": "time_series",
           "alias": "failovers",
-          "query": "SELECT sum(\"s\") AS \"total\" FROM (SELECT spread(\"value\") AS \"s\" FROM \"dtfs_fuse_read_failovers\" WHERE $timeFilter AND \"dc\" =~ /^$dc$/ AND \"role\" =~ /^$role$/ AND \"node\" =~ /^$node$/ GROUP BY \"node\", \"reason\") WHERE $timeFilter"
+          "query": "SELECT sum(\"s\") AS \"total\" FROM (SELECT non_negative_difference(last(\"value\")) AS \"s\" FROM \"dtfs_fuse_read_failovers\" WHERE $timeFilter AND \"dc\" =~ /^$dc$/ AND \"role\" =~ /^$role$/ AND \"node\" =~ /^$node$/ GROUP BY time($__interval), \"node\", \"reason\") WHERE $timeFilter"
         }
       ],
       "fieldConfig": {
@@ -468,7 +467,7 @@
       "description": "99th percentile latency of FUSE read calls, maximum across the selected nodes. Sustained values above a few seconds starve a Plex stream.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -481,7 +480,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -544,7 +543,7 @@
       "description": "99th percentile of FUSE read calls per client node. Spikes line up with stalls the player sees.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -557,7 +556,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -609,7 +608,7 @@
       "description": "99th percentile of lookup, getattr, open and readdir calls. Slow metadata delays playback start and library scans; normally well under a second.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -622,7 +621,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -674,7 +673,7 @@
       "description": "Failed FUSE operations per second by op and errno (EIO is what the player sees; other lists unlisted errnos). Normally empty.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -687,7 +686,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -738,7 +737,7 @@
       "description": "Share of metadata lookups served from the client metadata cache versus the manager, for the selected nodes. Mostly hits is normal.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -751,7 +750,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -763,7 +762,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "B",
           "hide": false,
@@ -814,7 +813,7 @@
       "description": "Where reads were served: readahead memory, disk cache or a data node (miss), for the selected nodes. A growing miss share means more network reads.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -827,7 +826,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -839,7 +838,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "B",
           "hide": false,
@@ -851,7 +850,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "C",
           "hide": false,
@@ -902,7 +901,7 @@
       "description": "Bytes per second served from the readahead and disk cache layers per node.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -915,7 +914,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -966,7 +965,7 @@
       "description": "Reads merged onto a fetch already in flight (kind), and merged fetches whose owner failed. Merges are good; owner failed means a shared fetch error.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -979,7 +978,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -991,7 +990,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "B",
           "hide": false,
@@ -1042,7 +1041,7 @@
       "description": "Readahead fetches started and failed per second. Failed should stay near 0.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1055,7 +1054,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -1067,7 +1066,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "B",
           "hide": false,
@@ -1118,7 +1117,7 @@
       "description": "Bytes prefetched per second against bytes discarded unread (budget: cache was full, drop: file closed or seeked). Wasted close to fetched means readahead burns bandwidth for nothing.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1131,7 +1130,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -1143,7 +1142,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "B",
           "hide": false,
@@ -1194,7 +1193,7 @@
       "description": "99th percentile latency of background readahead GetChunk calls. Must stay well below the time a stream needs to consume a chunk.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1207,7 +1206,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -1259,7 +1258,7 @@
       "description": "Bytes held in the readahead cache against its budget. Sitting at the budget means readahead is throttled by memory.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1272,7 +1271,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -1284,7 +1283,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "B",
           "hide": false,
@@ -1335,7 +1334,7 @@
       "description": "Readahead fetches in flight and the prefetch window in chunks of the active mode. Pending stuck at the cap means slow data nodes.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1348,7 +1347,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -1360,7 +1359,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "B",
           "hide": false,
@@ -1411,7 +1410,7 @@
       "description": "Readahead mode each selected client runs with (file-sequential, folder-sequential, file-only or disabled). Set at mount time.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1424,7 +1423,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -1486,7 +1485,7 @@
       "description": "Which replica the client picked per read, by tier and source DC. Reads from a remote DC mean no cache copy was close; expect the reader's own DC to dominate.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1499,7 +1498,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -1550,7 +1549,7 @@
       "description": "99th percentile GetChunk latency per source tier and DC. A slow source here explains slow reads; compare local with remote DCs.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1563,7 +1562,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -1615,7 +1614,7 @@
       "description": "Bytes per second fetched per source tier and DC. Shows how much of the stream load crosses the slow WAN links.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1628,7 +1627,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -1679,7 +1678,7 @@
       "description": "Failed chunk fetches per second by source tier and DC. A source that fails repeatedly is down or unreachable.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1692,7 +1691,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -1743,7 +1742,7 @@
       "description": "Replica switches by reason (integrity, timeout, error) and client-side BLAKE3 mismatches per second. Verify failures mean corrupt data was received and rejected.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1756,7 +1755,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -1768,7 +1767,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "B",
           "hide": false,
@@ -1832,7 +1831,7 @@
       "description": "Cache fills the client started after a read and those that failed. Failed fills are retried on a later read and cost only bandwidth.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1845,7 +1844,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -1857,7 +1856,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "B",
           "hide": false,
@@ -1908,7 +1907,7 @@
       "description": "Bytes of cache fills registered by the managers per second, by reader DC. A manager metric: select the manager role and nodes to see it.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1921,7 +1920,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -1985,7 +1984,7 @@
       "description": "99th percentile per get stage (disk read, network send, hash verify, total), maximum across the selected nodes and disks. The stage close to total is the bottleneck.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1998,7 +1997,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -2010,7 +2009,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "B",
           "hide": false,
@@ -2022,7 +2021,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "C",
           "hide": false,
@@ -2034,7 +2033,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "D",
           "hide": false,
@@ -2086,7 +2085,7 @@
       "description": "99th percentile of whole GetChunk calls per node, disk and tier. A single slow disk or HDD tier shows up as its own line.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -2099,7 +2098,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -2151,7 +2150,7 @@
       "description": "GetChunk calls being served right now per node. A pile-up means the node cannot keep up.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -2164,7 +2163,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -2215,7 +2214,7 @@
       "description": "GetChunk calls served per second per node, disk and tier.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -2228,7 +2227,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -2279,7 +2278,7 @@
       "description": "Bytes per second served per node, disk and tier.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -2292,7 +2291,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -2343,7 +2342,7 @@
       "description": "Gets for unknown chunks and reads that failed verification, per second. Both should be 0; data loss means a corrupt replica on that disk.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -2356,7 +2355,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -2368,7 +2367,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "B",
           "hide": false,

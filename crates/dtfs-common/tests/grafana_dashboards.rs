@@ -129,6 +129,49 @@ fn v1_and_v2_sets_are_identical() {
     }
 }
 
+/// Import-style datasource and restart-safe counts: the single `DS_INFLUXDB`
+/// input, every datasource uid `${DS_INFLUXDB}`, no `DS` variable, no `spread(`.
+fn import_style_problems(dashboard: &str) -> Vec<String> {
+    let v: Value = serde_json::from_str(dashboard).unwrap();
+    let mut p = Vec::new();
+    let inputs: Vec<&str> = v["__inputs"].as_array().map_or(vec![], |a| a.iter().filter_map(|i| i["name"].as_str()).collect());
+    if inputs != ["DS_INFLUXDB"] {
+        p.push(format!("__inputs is {inputs:?}"));
+    }
+    if v["templating"]["list"].as_array().is_some_and(|l| l.iter().any(|x| x["name"] == "DS")) {
+        p.push("a DS template variable".into());
+    }
+    let mut strings = Vec::new();
+    collect_strings(&v, &mut strings);
+    if strings.iter().any(|s| s.contains("${DS}")) {
+        p.push("a ${DS} reference".into());
+    }
+    if strings.iter().any(|s| s.contains("spread(")) {
+        p.push("spread() (not restart-safe)".into());
+    }
+    p
+}
+
+#[test]
+fn dashboards_import_with_a_datasource_input_and_count_restart_safe() {
+    for flavor in ["influxdb-v1", "influxdb-v2"] {
+        for (name, text) in dashboards(flavor) {
+            assert_eq!(import_style_problems(&text), Vec::<String>::new(), "{flavor}/{name}");
+        }
+    }
+}
+
+#[test]
+fn legacy_ds_variable_and_spread_are_reported() {
+    let ok = serde_json::json!({"__inputs": [{"name": "DS_INFLUXDB"}], "templating": {"list": []}, "panels": []});
+    assert!(import_style_problems(&ok.to_string()).is_empty());
+    let bad = serde_json::json!({"templating": {"list": [{"name": "DS"}]}, "panels": [{"datasource": {"uid": "${DS}"}, "q": "spread(\"value\")"}]});
+    assert_eq!(
+        import_style_problems(&bad.to_string()),
+        vec!["__inputs is []", "a DS template variable", "a ${DS} reference", "spread() (not restart-safe)"]
+    );
+}
+
 fn dash(query: &str) -> String {
     serde_json::json!({"panels": [{"targets": [{"query": query}]}]}).to_string()
 }

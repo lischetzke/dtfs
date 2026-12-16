@@ -194,7 +194,7 @@ def ds_query(uid, ver, q):
     return ("DATA" if cols else "EMPTY"), r.get("frames") or []
 
 
-VAR = re.compile(r"\$\{?(dc|role|node|disk|bucket)(:json)?\}?")
+VAR = re.compile(r"\$\{?(dc|role|node|disk|bucket)(:json|:regex)?\}?")
 MACRO = re.compile(r"\$\{?(?!timeFilter\b|__interval\b|__interval_ms\b)[A-Za-z_]")
 
 
@@ -202,7 +202,8 @@ def subst(q, ver, vars_):
     if ver == 1:
         q = VAR.sub(".*", q)  # every variable is "All" (allValue .*)
     else:
-        q = VAR.sub(lambda m: json.dumps(vars_.get(m.group(1), [])) if m.group(2) else vars_[m.group(1)][0], q)
+        q = VAR.sub(lambda m: ".*" if m.group(2) == ":regex" else json.dumps(vars_.get(m.group(1), [])) if m.group(2)
+                    else vars_[m.group(1)][0], q)
     return q
 
 
@@ -230,12 +231,12 @@ def cmd_dash():
         for path in sorted(glob.glob("/grafana/influxdb-v%d/*.json" % ver)):
             name = os.path.basename(path)[:-5]
             d = json.load(open(path))
-            d["id"] = None
-            for v in d["templating"]["list"]:
-                if v["name"] == "DS":
-                    v["current"] = {"text": "dtfs-influx-v%d" % ver, "value": uids[ver]}
-            st, r = gf("POST", "/api/dashboards/db", {"dashboard": d, "overwrite": True})
-            ck(st == 200, "v%d %s imported into Grafana (%s)" % (ver, name, r.get("status") or r))
+            # Like the Import page: the datasource input DS_INFLUXDB is answered with the uid.
+            ins = [i["name"] for i in d.get("__inputs", [])]
+            ck(ins == ["DS_INFLUXDB"], "v%d %s declares the datasource input DS_INFLUXDB (%s)" % (ver, name, ins))
+            st, r = gf("POST", "/api/dashboards/import", {"dashboard": d, "overwrite": True, "folderId": 0, "inputs": [
+                {"name": "DS_INFLUXDB", "type": "datasource", "pluginId": "influxdb", "value": uids[ver]}]})
+            ck(st == 200, "v%d %s imported into Grafana (%s)" % (ver, name, r.get("uid") or r))
             vars_ = {"bucket": [BUCKET]}
             for v in d["templating"]["list"]:
                 if v["type"] != "query" or v["name"] == "bucket":

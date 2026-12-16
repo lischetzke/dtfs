@@ -1,4 +1,14 @@
 {
+  "__inputs": [
+    {
+      "name": "DS_INFLUXDB",
+      "label": "InfluxDB",
+      "description": "InfluxDB v1 (InfluxQL)",
+      "type": "datasource",
+      "pluginId": "influxdb",
+      "pluginName": "InfluxDB"
+    }
+  ],
   "annotations": {
     "list": []
   },
@@ -22,32 +32,22 @@
       "url": ""
     }
   ],
-  "refresh": "30s",
+  "refresh": "1m",
   "schemaVersion": 41,
   "tags": [
     "dtfs",
-    "influxdb-v1"
+    "influxdb-v1",
+    "repo-managed"
   ],
   "templating": {
     "list": [
-      {
-        "name": "DS",
-        "label": "Datasource",
-        "type": "datasource",
-        "query": "influxdb",
-        "refresh": 1,
-        "current": {},
-        "options": [],
-        "regex": "",
-        "hide": 0
-      },
       {
         "name": "dc",
         "label": "DC",
         "type": "query",
         "datasource": {
           "type": "influxdb",
-          "uid": "${DS}"
+          "uid": "${DS_INFLUXDB}"
         },
         "query": "SHOW TAG VALUES WITH KEY = \"dc\"",
         "definition": "SHOW TAG VALUES WITH KEY = \"dc\"",
@@ -71,7 +71,7 @@
         "type": "query",
         "datasource": {
           "type": "influxdb",
-          "uid": "${DS}"
+          "uid": "${DS_INFLUXDB}"
         },
         "query": "SHOW TAG VALUES WITH KEY = \"node\" WHERE \"dc\" =~ /^$dc$/",
         "definition": "SHOW TAG VALUES WITH KEY = \"node\" WHERE \"dc\" =~ /^$dc$/",
@@ -92,14 +92,13 @@
     ]
   },
   "time": {
-    "from": "now-1h",
+    "from": "now-6h",
     "to": "now"
   },
   "timepicker": {},
   "timezone": "browser",
   "title": "DTFS overview",
   "uid": "dtfs-overview-v1",
-  "version": 1,
   "panels": [
     {
       "id": 1,
@@ -121,7 +120,7 @@
       "description": "Managers that pushed a point in the last minute; expect your configured manager count (3). Red means no manager reports.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -172,7 +171,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -190,7 +189,7 @@
       "description": "Data nodes that pushed a point in the last minute. Fewer than deployed means a node is down or cannot push metrics.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -241,7 +240,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -259,7 +258,7 @@
       "description": "FUSE clients that pushed a point in the last minute. Fewer than mounted means a client is down or cannot push metrics.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -310,7 +309,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -328,7 +327,7 @@
       "description": "Raft leader changes over the selected range (highest count seen by any manager). 0 is normal; repeated changes mean flapping.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -383,11 +382,11 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
-          "query": "SELECT max(\"c\") AS \"leader changes\" FROM (SELECT spread(\"value\") AS \"c\" FROM \"dtfs_raft_leader_changes\" WHERE $timeFilter AND \"dc\" =~ /^$dc$/ AND \"node\" =~ /^$node$/ GROUP BY \"node\")",
+          "query": "SELECT max(\"c\") AS \"leader changes\" FROM (SELECT sum(\"d\") AS \"c\" FROM (SELECT non_negative_difference(last(\"value\")) AS \"d\" FROM \"dtfs_raft_leader_changes\" WHERE $timeFilter AND \"dc\" =~ /^$dc$/ AND \"node\" =~ /^$node$/ GROUP BY time($__interval), \"node\") GROUP BY \"node\")",
           "rawQuery": true,
           "resultFormat": "time_series",
           "alias": "leader changes"
@@ -401,7 +400,7 @@
       "description": "Data disks currently flagged failed. Any value of 1 or more needs attention.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -452,7 +451,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -470,7 +469,7 @@
       "description": "Metrics batches dropped from a full push queue over the selected range. Non-zero means the metrics path is lossy, so other panels may have gaps.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -521,11 +520,11 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
-          "query": "SELECT sum(\"c\") AS \"dropped batches\" FROM (SELECT spread(\"value\") AS \"c\" FROM \"dtfs_metrics_dropped_batches\" WHERE $timeFilter AND \"dc\" =~ /^$dc$/ AND \"node\" =~ /^$node$/ GROUP BY \"node\", \"server\")",
+          "query": "SELECT sum(\"c\") AS \"dropped batches\" FROM (SELECT non_negative_difference(last(\"value\")) AS \"c\" FROM \"dtfs_metrics_dropped_batches\" WHERE $timeFilter AND \"dc\" =~ /^$dc$/ AND \"node\" =~ /^$node$/ GROUP BY time($__interval), \"node\", \"server\")",
           "rawQuery": true,
           "resultFormat": "time_series",
           "alias": "dropped batches"
@@ -539,7 +538,7 @@
       "description": "Over the selected range: data node reads that failed verification, client BLAKE3 mismatches, chunks quarantined and scrub-found corrupt chunks. Anything above 0 is a data-integrity incident.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -590,11 +589,11 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
-          "query": "SELECT sum(\"c\") AS \"data loss\" FROM (SELECT spread(\"value\") AS \"c\" FROM \"dtfs_data_get_data_loss_total\" WHERE $timeFilter AND \"dc\" =~ /^$dc$/ AND \"node\" =~ /^$node$/ GROUP BY \"node\", \"disk\", \"tier\")",
+          "query": "SELECT sum(\"c\") AS \"data loss\" FROM (SELECT non_negative_difference(last(\"value\")) AS \"c\" FROM \"dtfs_data_get_data_loss_total\" WHERE $timeFilter AND \"dc\" =~ /^$dc$/ AND \"node\" =~ /^$node$/ GROUP BY time($__interval), \"node\", \"disk\", \"tier\")",
           "rawQuery": true,
           "resultFormat": "time_series",
           "alias": "data loss"
@@ -602,11 +601,11 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "B",
           "hide": false,
-          "query": "SELECT sum(\"c\") AS \"client mismatch\" FROM (SELECT spread(\"value\") AS \"c\" FROM \"dtfs_fuse_read_verify_failures\" WHERE $timeFilter AND \"dc\" =~ /^$dc$/ AND \"node\" =~ /^$node$/ GROUP BY \"node\")",
+          "query": "SELECT sum(\"c\") AS \"client mismatch\" FROM (SELECT non_negative_difference(last(\"value\")) AS \"c\" FROM \"dtfs_fuse_read_verify_failures\" WHERE $timeFilter AND \"dc\" =~ /^$dc$/ AND \"node\" =~ /^$node$/ GROUP BY time($__interval), \"node\")",
           "rawQuery": true,
           "resultFormat": "time_series",
           "alias": "client mismatch"
@@ -614,11 +613,11 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "C",
           "hide": false,
-          "query": "SELECT sum(\"c\") AS \"quarantined\" FROM (SELECT spread(\"value\") AS \"c\" FROM \"dtfs_data_quarantines_total\" WHERE $timeFilter AND \"dc\" =~ /^$dc$/ AND \"node\" =~ /^$node$/ GROUP BY \"node\", \"disk\", \"tier\")",
+          "query": "SELECT sum(\"c\") AS \"quarantined\" FROM (SELECT non_negative_difference(last(\"value\")) AS \"c\" FROM \"dtfs_data_quarantines_total\" WHERE $timeFilter AND \"dc\" =~ /^$dc$/ AND \"node\" =~ /^$node$/ GROUP BY time($__interval), \"node\", \"disk\", \"tier\")",
           "rawQuery": true,
           "resultFormat": "time_series",
           "alias": "quarantined"
@@ -626,11 +625,11 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "D",
           "hide": false,
-          "query": "SELECT sum(\"c\") AS \"scrub corrupt\" FROM (SELECT spread(\"value\") AS \"c\" FROM \"dtfs_data_scrub_corrupt_total\" WHERE $timeFilter AND \"dc\" =~ /^$dc$/ AND \"node\" =~ /^$node$/ GROUP BY \"node\", \"disk\", \"tier\")",
+          "query": "SELECT sum(\"c\") AS \"scrub corrupt\" FROM (SELECT non_negative_difference(last(\"value\")) AS \"c\" FROM \"dtfs_data_scrub_corrupt_total\" WHERE $timeFilter AND \"dc\" =~ /^$dc$/ AND \"node\" =~ /^$node$/ GROUP BY time($__interval), \"node\", \"disk\", \"tier\")",
           "rawQuery": true,
           "resultFormat": "time_series",
           "alias": "scrub corrupt"
@@ -644,7 +643,7 @@
       "description": "Failed FUSE operations over the selected range. 0 is normal; open the read-path dashboard for the split. ENOENT and EEXIST are left out: a lookup of a missing name or a create of an existing one is a normal answer, not a failure (the errno panels show them).",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -695,11 +694,11 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
-          "query": "SELECT sum(\"c\") AS \"op errors\" FROM (SELECT spread(\"value\") AS \"c\" FROM \"dtfs_fuse_op_errors\" WHERE $timeFilter AND \"dc\" =~ /^$dc$/ AND \"node\" =~ /^$node$/ AND \"errno\" !~ /^(ENOENT|EEXIST)$/ GROUP BY \"node\", \"op\", \"errno\")",
+          "query": "SELECT sum(\"c\") AS \"op errors\" FROM (SELECT non_negative_difference(last(\"value\")) AS \"c\" FROM \"dtfs_fuse_op_errors\" WHERE $timeFilter AND \"dc\" =~ /^$dc$/ AND \"node\" =~ /^$node$/ AND \"errno\" !~ /^(ENOENT|EEXIST)$/ GROUP BY time($__interval), \"node\", \"op\", \"errno\")",
           "rawQuery": true,
           "resultFormat": "time_series",
           "alias": "op errors"
@@ -713,7 +712,7 @@
       "description": "Over the selected range: allocations and commits the managers rejected, and puts the data nodes rejected. Any value above 0 means writes were refused (replica floor, memory shed or auth).",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -764,11 +763,11 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
-          "query": "SELECT sum(\"c\") AS \"alloc rejects\" FROM (SELECT spread(\"value\") AS \"c\" FROM \"dtfs_write_alloc_rejects\" WHERE $timeFilter AND \"dc\" =~ /^$dc$/ AND \"node\" =~ /^$node$/ GROUP BY \"node\", \"reason\")",
+          "query": "SELECT sum(\"c\") AS \"alloc rejects\" FROM (SELECT non_negative_difference(last(\"value\")) AS \"c\" FROM \"dtfs_write_alloc_rejects\" WHERE $timeFilter AND \"dc\" =~ /^$dc$/ AND \"node\" =~ /^$node$/ GROUP BY time($__interval), \"node\", \"reason\")",
           "rawQuery": true,
           "resultFormat": "time_series",
           "alias": "alloc rejects"
@@ -776,11 +775,11 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "B",
           "hide": false,
-          "query": "SELECT sum(\"c\") AS \"commit rejects\" FROM (SELECT spread(\"value\") AS \"c\" FROM \"dtfs_write_commit_rejects\" WHERE $timeFilter AND \"dc\" =~ /^$dc$/ AND \"node\" =~ /^$node$/ GROUP BY \"node\", \"reason\")",
+          "query": "SELECT sum(\"c\") AS \"commit rejects\" FROM (SELECT non_negative_difference(last(\"value\")) AS \"c\" FROM \"dtfs_write_commit_rejects\" WHERE $timeFilter AND \"dc\" =~ /^$dc$/ AND \"node\" =~ /^$node$/ GROUP BY time($__interval), \"node\", \"reason\")",
           "rawQuery": true,
           "resultFormat": "time_series",
           "alias": "commit rejects"
@@ -788,11 +787,11 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "C",
           "hide": false,
-          "query": "SELECT sum(\"c\") AS \"put rejects\" FROM (SELECT spread(\"value\") AS \"c\" FROM \"dtfs_data_put_rejects_total\" WHERE $timeFilter AND \"dc\" =~ /^$dc$/ AND \"node\" =~ /^$node$/ GROUP BY \"node\", \"method\", \"code\")",
+          "query": "SELECT sum(\"c\") AS \"put rejects\" FROM (SELECT non_negative_difference(last(\"value\")) AS \"c\" FROM \"dtfs_data_put_rejects_total\" WHERE $timeFilter AND \"dc\" =~ /^$dc$/ AND \"node\" =~ /^$node$/ GROUP BY time($__interval), \"node\", \"method\", \"code\")",
           "rawQuery": true,
           "resultFormat": "time_series",
           "alias": "put rejects"
@@ -806,7 +805,7 @@
       "description": "Which manager is Raft leader over time: exactly one manager should show leader at any moment. A stretch with none means no quorum.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -874,7 +873,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -892,7 +891,7 @@
       "description": "Memory ladder level of each manager and data node: normal, warn (caches shrinking) or shed (rejecting work). Anything but green needs a look at memory-health.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -965,7 +964,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -977,7 +976,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "B",
           "hide": false,
@@ -1008,7 +1007,7 @@
       "description": "Chunk bytes per second moved by all FUSE clients: write is PutChunk, read is GetChunk, summed across clients. Includes every replica copy a client sends.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1054,7 +1053,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -1066,7 +1065,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "B",
           "hide": false,
@@ -1084,7 +1083,7 @@
       "description": "Bytes per second stored (put) and served (get) per data node, summed over its disks. Shows where load lands.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1130,7 +1129,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -1142,7 +1141,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "B",
           "hide": false,
@@ -1160,7 +1159,7 @@
       "description": "99th percentile latency of FUSE read and write calls per client (per push interval, coarse). Sustained rises mean slow replicas or a saturated link.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1207,7 +1206,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -1225,7 +1224,7 @@
       "description": "99th percentile of a Raft client write (proposal to applied) and of the Raft log append plus fsync, per manager. Log write dominating means a slow log disk.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1272,7 +1271,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -1284,7 +1283,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "B",
           "hide": false,
@@ -1315,7 +1314,7 @@
       "description": "Used and total bytes of each data disk, one bar pair per disk (InfluxQL cannot divide two measurements; the InfluxDB v2 dashboard shows used over total with 80/90 percent thresholds). A used bar close to its total bar is a filling disk.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1361,7 +1360,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -1373,7 +1372,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "B",
           "hide": false,
@@ -1391,7 +1390,7 @@
       "description": "Resident memory and hard cap of each manager and data node (last value). RSS close to its cap means memory pressure; cap 0 means no hard_cap_mb is configured. FUSE clients export no RSS gauge.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1437,7 +1436,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
@@ -1449,7 +1448,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "B",
           "hide": false,
@@ -1461,7 +1460,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "C",
           "hide": false,
@@ -1473,7 +1472,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "D",
           "hide": false,
@@ -1491,7 +1490,7 @@
       "description": "Log entries each follower is behind the leader, per peer (the leader exports it, other managers report 0). Should hover near 0; a growing line means a slow or partitioned follower.",
       "datasource": {
         "type": "influxdb",
-        "uid": "${DS}"
+        "uid": "${DS_INFLUXDB}"
       },
       "interval": "10s",
       "gridPos": {
@@ -1537,7 +1536,7 @@
         {
           "datasource": {
             "type": "influxdb",
-            "uid": "${DS}"
+            "uid": "${DS_INFLUXDB}"
           },
           "refId": "A",
           "hide": false,
