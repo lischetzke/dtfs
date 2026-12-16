@@ -1962,6 +1962,13 @@ impl DtfsFilesystem {
                         }
                     }
                     ForegroundFetchClaim::Owner(tx) => {
+                        // A prefetch of this chunk still queued for a slot
+                        // would fetch the same bytes again once it runs.
+                        if let Some(cand) = candidates.first() {
+                            if self.readahead.cancel_queued_prefetch(cand, &chunk.chunk_id) {
+                                debug!(chunk_id = %chunk.chunk_id, "cancelled queued prefetch of a foreground-fetched chunk");
+                            }
+                        }
                         let fetch_result = self
                             .fetch_chunk_from_candidates(&candidates, &replicas, &chunk.chunk_id, !untracked, report_scanner)
                             .await;

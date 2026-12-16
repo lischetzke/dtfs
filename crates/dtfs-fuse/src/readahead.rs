@@ -503,6 +503,23 @@ impl ReadAheadEngine {
         })
     }
 
+    /// Cancel the prefetch of this chunk if it is still queued (no
+    /// `prefetch_slots` permit yet): the foreground read is about to fetch
+    /// it, and the queued task would later fetch the same bytes again. A
+    /// started prefetch is left alone (`join_pending` joins it). Returns
+    /// whether a queued prefetch was cancelled. Aborting is safe for the
+    /// `prev_acquired` chain: the dropped sender reads as "proceed".
+    pub fn cancel_queued_prefetch(&self, node_addr: &str, chunk_id: &str) -> bool {
+        let key = cache_key(node_addr, chunk_id);
+        match self.pending.remove_if(&key, |_, p| !p.started.load(Ordering::Relaxed)) {
+            Some((_, p)) => {
+                p.handle.abort();
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Insert a chunk that the foreground read path just fetched. Without
     /// this, every FUSE read of a fresh chunk (128 KB at a time across a
     /// 128 MB chunk) re-issues a full chunk fetch — observed ~1.2 MB/s.
@@ -1270,6 +1287,42 @@ mod wi_05_prefetch_cap_tests {
         assert!(!engine.pending.contains_key(&cache_key("127.0.0.1:1", "f0c1")));
         assert!(engine.pending.contains_key(&cache_key("127.0.0.1:1", "f0c51")));
         assert_eq!(engine.pending.len(), 8);
+    }
+
+    /// A foreground miss claiming a chunk cancels that chunk's queued
+    /// prefetch (no second GetChunk later); a different chunk's queued
+    /// prefetch and an unknown chunk are untouched.
+    #[tokio::test]
+    async fn cancel_queued_prefetch_drops_only_that_queued_chunk() {
+        let (engine, _slot) = queued_engine();
+        engine.on_chunk_read("/f0", 0, 100, &scan_locs(0, 100));
+        tokio::task::yield_now().await;
+        let (c1, c2) = (cache_key("127.0.0.1:1", "f0c1"), cache_key("127.0.0.1:1", "f0c2"));
+        assert!(engine.pending.contains_key(&c1) && engine.pending.contains_key(&c2));
+        assert!(engine.cancel_queued_prefetch("127.0.0.1:1", "f0c1"), "queued prefetch cancelled");
+        assert!(!engine.pending.contains_key(&c1));
+        assert!(engine.pending.contains_key(&c2), "other chunk's prefetch must survive");
+        assert!(!engine.cancel_queued_prefetch("127.0.0.1:1", "f0c1"), "already gone");
+        assert!(!engine.cancel_queued_prefetch("127.0.0.1:1", "unknown"));
+    }
+
+    /// A prefetch that already holds its slot is not cancelled (it is
+    /// joined by `join_pending` instead).
+    #[tokio::test]
+    async fn cancel_queued_prefetch_leaves_a_started_prefetch() {
+        let (engine, _slot) = queued_engine();
+        let (_tx, done_rx) = watch::channel(false);
+        engine.pending.insert(
+            cache_key("n:1", "started"),
+            PendingPrefetch {
+                handle: tokio::spawn(std::future::pending::<()>()),
+                done: done_rx,
+                started: Arc::new(AtomicBool::new(true)),
+                file: String::new(),
+            },
+        );
+        assert!(!engine.cancel_queued_prefetch("n:1", "started"));
+        assert!(engine.pending.contains_key(&cache_key("n:1", "started")));
     }
 
     /// WI-05 — the old gate (`cache_bytes() >= max_cache_bytes`) went
