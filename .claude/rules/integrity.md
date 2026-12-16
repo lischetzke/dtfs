@@ -28,7 +28,8 @@ text there.
    treats a `.meta` alone as a copy: listing, counters, reads and
    replication key on the `.dat`).
 4. Counters (`bytes_stored`, `chunk_count`) update only after `.meta` is
-   durable, and only for a genuinely new chunk.
+   durable, and only for a genuinely new chunk: no `.dat` before the
+   rename (the startup rescan counts `.dat` files, `.meta` or not).
 5. Any put error removes the tmp; an error AFTER the `.dat` rename removes
    `.dat` and `.meta` (`cleanup_after_failed_commit`), except a `.dat`
    that existed before the rename (kept). The put writes no WAL;

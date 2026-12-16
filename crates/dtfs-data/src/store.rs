@@ -693,9 +693,10 @@ impl ChunkStore {
             ix.insert(chunk_id.0, now_millis(), size);
         }
 
-        // 3. Counters — skip for a re-upload of an already-complete chunk
-        // (CR-4-6 / CO-5-5 parity).
-        if !already_present {
+        // 3. Counters — skip when a `.dat` was already there: a complete
+        // chunk (CR-4-6 / CO-5-5 parity) or a `.dat` without `.meta`, which
+        // the rescan counted too (it counts `.dat` files).
+        if !dat_existed {
             self.chunk_count.fetch_add(1, Ordering::Relaxed);
             self.bytes_stored.fetch_add(size, Ordering::Relaxed);
         }
@@ -3818,6 +3819,24 @@ mod tests {
         assert_eq!(listed_ids(&store).await, vec![id.as_hex()]);
     }
 
+    /// A `.dat` left without its `.meta` is already counted by the boot
+    /// rescan: a later put of the same id must not count it again.
+    #[tokio::test]
+    async fn put_over_dat_without_meta_counts_once() {
+        let payload = b"dat-only-then-put";
+        let (_s, tmp) = make_test_store().await;
+        crash_mid_put(tmp.path(), payload, true, false).await;
+        let store = reboot(tmp.path()).await;
+        assert_eq!(store.stats().total_chunks, 1, "rescan counts the .dat");
+
+        let id = commit_payload(&store, payload).await;
+
+        let s = store.stats();
+        assert_eq!((s.total_chunks, s.total_bytes_stored), (1, payload.len() as u64));
+        assert_eq!(store.get_chunk_meta(&id).await.unwrap().checksum, id.0);
+        assert_eq!(listed_ids(&store).await, vec![id.as_hex()]);
+    }
+
     /// Scrub racing an in-flight commit (`.dat` renamed, `.meta` not yet):
     /// with no put WAL to skip on, scrub's `.meta` repair waits for the
     /// chunk lock the commit holds, then keeps the put's `.meta` fields.
@@ -3887,8 +3906,8 @@ mod tests {
     /// After every step: an acked chunk has a `.dat` with its bytes, the
     /// put's `.meta`, is listed and reads back; nothing listed lacks a
     /// `.dat`; every `.meta` names its own id and size; nothing is
-    /// quarantined (no op corrupts bytes); right after a reboot the chunk
-    /// count equals the `.dat` files.
+    /// quarantined (no op corrupts bytes); the chunk count equals the `.dat`
+    /// files.
     #[tokio::test]
     async fn prop_put_crash_scrub_read_keep_acked_chunks_intact() {
         let payloads: Vec<Vec<u8>> = (0..6).map(|i| format!("prop-chunk-{i}-").repeat(i + 1).into_bytes()).collect();
@@ -3907,7 +3926,6 @@ mod tests {
                 let (p, id) = (&payloads[i], &ids[i]);
                 let ctx = format!("seed {seed} step {step} op {} chunk {i}", rng % 5);
                 let level = if rng & 64 == 0 { ScrubLevel::Quick } else { ScrubLevel::Deep };
-                let mut rebooted = false;
                 match rng % 5 {
                     0 => {
                         let (tmp_path, _) = store.allocate_streaming_tmp(DiskTier::Hot).unwrap();
@@ -3929,7 +3947,6 @@ mod tests {
                             crash_mid_put(&disk, p, rng & 128 == 0, rng & 256 == 0).await;
                         }
                         store = reboot(&disk).await;
-                        rebooted = true;
                     }
                     2 => {
                         let res = store.scrub_disk(&disk, level).await.unwrap();
@@ -3943,7 +3960,6 @@ mod tests {
                     }
                     _ => {
                         store = reboot(&disk).await;
-                        rebooted = true;
                     }
                 }
 
@@ -3974,9 +3990,7 @@ mod tests {
                 }
                 let quarantine = disk.join(".dtfs").join("quarantine");
                 assert!(!quarantine.exists() || std::fs::read_dir(&quarantine).unwrap().count() == 0, "{ctx}: quarantined");
-                if rebooted {
-                    assert_eq!(store.stats().total_chunks, dats, "{ctx}: rescan count");
-                }
+                assert_eq!(store.stats().total_chunks, dats, "{ctx}: chunk count");
             }
         }
     }
