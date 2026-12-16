@@ -520,6 +520,12 @@ impl ReadAheadEngine {
         }
     }
 
+    /// Test probe: is a prefetch of this chunk registered in `pending`?
+    #[cfg(test)]
+    pub(crate) fn is_pending(&self, node_addr: &str, chunk_id: &str) -> bool {
+        self.pending.contains_key(&cache_key(node_addr, chunk_id))
+    }
+
     /// Insert a chunk that the foreground read path just fetched. Without
     /// this, every FUSE read of a fresh chunk (128 KB at a time across a
     /// 128 MB chunk) re-issues a full chunk fetch — observed ~1.2 MB/s.
@@ -1155,7 +1161,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod wi_05_prefetch_cap_tests {
+pub(crate) mod wi_05_prefetch_cap_tests {
     use super::*;
 
     /// WI-05 — the prefetch WINDOW stays `prefetch_chunks` (8) deep — all 8
@@ -1224,11 +1230,11 @@ mod wi_05_prefetch_cap_tests {
         );
     }
 
-    fn scan_locs(f: usize, n: u64) -> Vec<(u64, String, Vec<String>)> {
+    pub(crate) fn scan_locs(f: usize, n: u64) -> Vec<(u64, String, Vec<String>)> {
         (0..n).map(|i| (i, format!("f{f}c{i}"), vec!["127.0.0.1:1".to_string()])).collect()
     }
 
-    fn queued_engine() -> (ReadAheadEngine, tokio::sync::OwnedSemaphorePermit) {
+    pub(crate) fn queued_engine() -> (ReadAheadEngine, tokio::sync::OwnedSemaphorePermit) {
         let engine = ReadAheadEngine::new(
             ReadAheadMode::FileSequential { prefetch_chunks: 8 },
             DtfsClient::new(),
@@ -1294,16 +1300,27 @@ mod wi_05_prefetch_cap_tests {
     /// prefetch and an unknown chunk are untouched.
     #[tokio::test]
     async fn cancel_queued_prefetch_drops_only_that_queued_chunk() {
-        let (engine, _slot) = queued_engine();
+        let (engine, slot) = queued_engine();
         engine.on_chunk_read("/f0", 0, 100, &scan_locs(0, 100));
         tokio::task::yield_now().await;
         let (c1, c2) = (cache_key("127.0.0.1:1", "f0c1"), cache_key("127.0.0.1:1", "f0c2"));
         assert!(engine.pending.contains_key(&c1) && engine.pending.contains_key(&c2));
+        let c2_started = Arc::clone(&engine.pending.get(&c2).unwrap().started);
         assert!(engine.cancel_queued_prefetch("127.0.0.1:1", "f0c1"), "queued prefetch cancelled");
         assert!(!engine.pending.contains_key(&c1));
         assert!(engine.pending.contains_key(&c2), "other chunk's prefetch must survive");
         assert!(!engine.cancel_queued_prefetch("127.0.0.1:1", "f0c1"), "already gone");
         assert!(!engine.cancel_queued_prefetch("127.0.0.1:1", "unknown"));
+        // An aborted chain link must release its successor.
+        assert!(!c2_started.load(Ordering::Relaxed));
+        drop(slot);
+        for _ in 0..100 {
+            if c2_started.load(Ordering::Relaxed) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(c2_started.load(Ordering::Relaxed), "successor must start after the cancel");
     }
 
     /// A prefetch that already holds its slot is not cancelled (it is

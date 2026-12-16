@@ -289,6 +289,15 @@ fn fill_warn_due(last: &AtomicU64, now_secs: u64) -> bool {
         && last.compare_exchange(prev, now_secs, Ordering::Relaxed, Ordering::Relaxed).is_ok()
 }
 
+/// Foreground-fetch Owner prelude: drop the chunk's still-queued prefetch
+/// (keyed under the first candidate, as `on_chunk_read` queues it) so it
+/// does not fetch the same bytes again. True if one was cancelled.
+fn cancel_owner_prefetch(readahead: &ReadAheadEngine, candidates: &[String], chunk_id: &str) -> bool {
+    candidates
+        .first()
+        .is_some_and(|cand| readahead.cancel_queued_prefetch(cand, chunk_id))
+}
+
 static FILL_PUT_WARNED: AtomicU64 = AtomicU64::new(0);
 static FILL_COMMIT_WARNED: AtomicU64 = AtomicU64::new(0);
 
@@ -1964,10 +1973,8 @@ impl DtfsFilesystem {
                     ForegroundFetchClaim::Owner(tx) => {
                         // A prefetch of this chunk still queued for a slot
                         // would fetch the same bytes again once it runs.
-                        if let Some(cand) = candidates.first() {
-                            if self.readahead.cancel_queued_prefetch(cand, &chunk.chunk_id) {
-                                debug!(chunk_id = %chunk.chunk_id, "cancelled queued prefetch of a foreground-fetched chunk");
-                            }
+                        if cancel_owner_prefetch(&self.readahead, &candidates, &chunk.chunk_id) {
+                            debug!(chunk_id = %chunk.chunk_id, "cancelled queued prefetch of a foreground-fetched chunk");
                         }
                         let fetch_result = self
                             .fetch_chunk_from_candidates(&candidates, &replicas, &chunk.chunk_id, !untracked, report_scanner)
@@ -9734,5 +9741,28 @@ mod async_commit_fs_tests {
             assert_eq!(fs.lookup("/v").await.unwrap().size, 0, "overlay ends with the commit");
         }
         hole.abort();
+    }
+}
+
+#[cfg(test)]
+mod fuse_1_owner_prefetch_cancel_tests {
+    use super::cancel_owner_prefetch;
+    use crate::readahead::wi_05_prefetch_cap_tests::{queued_engine, scan_locs};
+
+    /// The Owner arm cancels the queued prefetch keyed under the first
+    /// candidate; with no candidates it does nothing.
+    #[tokio::test]
+    async fn owner_cancels_prefetch_under_first_candidate() {
+        let (engine, _slot) = queued_engine();
+        engine.on_chunk_read("/f0", 0, 100, &scan_locs(0, 100));
+        tokio::task::yield_now().await;
+        let cands = vec!["127.0.0.1:1".to_string(), "other:2".to_string()];
+        assert!(engine.is_pending("127.0.0.1:1", "f0c1"));
+        assert!(cancel_owner_prefetch(&engine, &cands, "f0c1"));
+        assert!(!engine.is_pending("127.0.0.1:1", "f0c1"));
+        assert!(engine.is_pending("127.0.0.1:1", "f0c2"), "other chunks untouched");
+        assert!(!cancel_owner_prefetch(&engine, &cands, "f0c1"), "already cancelled");
+        assert!(!cancel_owner_prefetch(&engine, &[], "f0c2"), "no candidates: nothing");
+        assert!(engine.is_pending("127.0.0.1:1", "f0c2"));
     }
 }
