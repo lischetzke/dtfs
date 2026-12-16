@@ -12,7 +12,7 @@ Reads no chunk data. For each chunk it stats the `.dat`, parses the `.meta`, and
 
 Re-hashes every `.dat` incrementally with BLAKE3 and compares the digest with `ChunkMeta.checksum`. It detects bit rot that leaves size unchanged. A disagreement is judged against the chunk id, not the `.meta`: only a digest that differs from the chunk id is corruption; a digest equal to the id means the `.meta` was wrong and it is rewritten. Default interval: 7 days.
 
-Chunks with a WAL entry (a put or delete in flight) are skipped, and a chunk deleted while the scan runs is not an error. One unreadable bucket directory or one bad file counts against that chunk only; the disk pass continues.
+Chunks with a delete WAL entry (a delete in flight) are skipped. A put in flight is not skipped: its `.dat` is complete once it appears, and a `.meta` repair waits for the put's chunk lock and then keeps the `.meta` the put wrote. A chunk deleted while the scan runs is not an error. One unreadable bucket directory or one bad file counts against that chunk only; the disk pass continues.
 
 ## What happens to a faulty chunk
 

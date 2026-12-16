@@ -179,6 +179,26 @@ tests would otherwise exercise against half-fixed code.
   `.dat` -> the `.meta` is removed; a WAL that reappears after the delete
   finds a complete chunk and is a no-op. Pinned by
   `commit_new_chunk_does_five_syncs` and the `put_wal_replay_*` tests.
+- **Put WAL dropped (#160).** The WAL file `sync_all` + WAL dir fsync were
+  25% of the commit on the NAS-backed prod disk; the commit now does 3
+  syncs (tmp `.dat`, `.meta` tmp, one chunk-dir fsync). Acked chunks lose
+  nothing: the ack still follows all three. Each crash subset of the two
+  renames is safe without replay: a `.dat` without `.meta` is rebuilt
+  from its id on read or scrub (quarantined on mismatch) and stays out of
+  `ListChunks` (so out of the orphan reaper) until then; a `.meta` without
+  `.dat` is inert, since listing, `chunk_count`/`bytes_stored`, the
+  last-read index, GetChunk, VerifyChunk and replication sources all key
+  on the `.dat` (it stays as a few hundred bytes of garbage until the id
+  is put again). The put WAL was also scrub's in-flight marker (P0-5):
+  scrub's `.meta` repair now takes the chunk lock instead, so it waits for
+  the commit and keeps the put's `.meta` fields, and writes nothing when
+  the commit's failure cleanup or a delete removed the `.dat` meanwhile.
+  `<id>.put.wal.json` files of older builds are still replayed at boot;
+  `data_put_wal_us` is gone. Pinned by `commit_new_chunk_does_three_syncs`,
+  `crash_points_without_put_wal_converge`,
+  `scrub_meta_repair_waits_for_in_flight_commit`,
+  `scrub_racing_failed_commit_leaves_no_meta` and
+  `prop_put_crash_scrub_read_keep_acked_chunks_intact`.
 
 ## A.3.5 — Build-date / version stamp mechanism (Bug BS, AZ-5)
 

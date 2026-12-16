@@ -31,7 +31,7 @@ when it is not obvious from the diff.
 - A behavior change visible to an operator, agent or the data plane updates `CLAUDE.md` in the same commit.
 - Changes to `dtfs-common/src/config.rs` update the examples and the configuration docs together.
 - Memory: never accumulate a full chunk in a `Vec` on a hot path; stream and hash incrementally.
-- Integrity: BLAKE3 end to end, tmp plus `sync_all` plus atomic rename, WAL before the operation, never delete a chunk until its replacement is verified. Metadata mutations go through Raft; `apply` stays deterministic.
+- Integrity: BLAKE3 end to end, tmp plus `sync_all` plus atomic rename, WAL before a delete, never delete a chunk until its replacement is verified. Metadata mutations go through Raft; `apply` stays deterministic.
 
 ## Where things live
 

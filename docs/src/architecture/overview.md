@@ -45,7 +45,7 @@ Stores and serves chunks on local disks, each assigned a tier (hot, warm, cold, 
 
 | Subsystem | Module | Purpose |
 |-----------|--------|---------|
-| Chunk store | `store.rs` | WAL-protected, checksummed chunk I/O; streaming put and get |
+| Chunk store | `store.rs` | Crash-safe, checksummed chunk I/O; streaming put and get |
 | Disk manager | `disk.rs` | Multi-disk layout; persistent disk ids |
 | Replication | `replication.rs` | Push replication used by repair and promotion |
 | Scrub | `scrub.rs`, `integrity.rs` | Quick and deep scrub, quarantine, fault reporting |
@@ -59,7 +59,7 @@ On-disk layout of one data disk:
 ```text
 <mount>/
   .dtfs-disk-id          persistent numeric disk id, written once
-  .dtfs/wal/             write-ahead entries (<id>.put.wal.json, <id>.delete.wal.json)
+  .dtfs/wal/             write-ahead entries of deletes (<id>.delete.wal.json)
   .dtfs/quarantine/      <id>.dat.bad  (renamed, never deleted by scrub)
   chunks/<aa>/<bb>/      <id>.dat  and  <id>.meta
   tmp/                   staging for atomic writes
@@ -105,7 +105,7 @@ Every change to a byte-touching path must preserve these. The detailed checklist
 
 1. **One mutation point.** Metadata changes only through a Raft command. Apply is a pure function of the state and the log entry: timestamps come from the proposer's `now_ms` or the log index, never a replica-local clock.
 2. **Checksum end to end.** BLAKE3 is computed incrementally, stored in the chunk meta, and verified on every read and scrub. A mismatch is `data_loss`; the client fails over to another replica.
-3. **Durable before acknowledged.** `.dat` and `.meta` are written to a temp file, `sync_all`, then atomically renamed. A WAL entry precedes the operation and is cleared only after fsync.
+3. **Durable before acknowledged.** `.dat` and `.meta` are written to a temp file, `sync_all`, then atomically renamed; the put acknowledges only after one fsync of the chunk directory covers both renames. A delete writes a WAL entry first and clears it only after both unlinks.
 4. **Remove from metadata first, bytes second.** Every replica removal goes through Raft first. If the Raft write fails or the state machine refuses it, no byte is deleted. A failed byte delete is never rolled back; the orphan reaper finishes it.
 5. **Never delete the last live replica or the anchor.** The state machine refuses a `RemoveChunkLocation` that would strand the anchor or remove the last live replica. A replica that justifies dropping another must itself be live.
 6. **Quarantine, do not delete.** A faulty chunk is renamed into `.dtfs/quarantine/`. A missing or torn `.meta` is repaired from a verified `.dat` before anything is quarantined.

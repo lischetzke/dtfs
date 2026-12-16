@@ -96,7 +96,8 @@ struct WalEntry {
 /// Operations recorded in the WAL.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 enum WalOperation {
-    /// A chunk write is in progress.
+    /// A chunk write is in progress. Written by older builds only; still
+    /// replayed so their leftover entries are handled after an upgrade.
     PutChunk,
     /// A chunk delete is in progress.
     DeleteChunk,
@@ -139,8 +140,9 @@ pub struct ChunkStore {
     /// of the SAME chunk id can never interleave into a torn state (a
     /// `.dat` with no `.meta`, or vice versa). In-memory only — a fresh
     /// process starts with every stripe unlocked, which is fine because
-    /// the WAL (not the lock) is what makes recovery correct across a
-    /// restart.
+    /// the delete WAL, and for puts the order of the two renames (each
+    /// crash subset is safe without replay), make recovery correct across
+    /// a restart. Scrub's `.meta` repair also takes the stripe.
     chunk_locks: Arc<Vec<tokio::sync::Mutex<()>>>,
     /// Last-read index per disk (position = disk_id); `None` for a cold disk.
     // shortcut: cold and tape disks are not tracked (shipped configs keep cache tiers off them), track them if a volume ever caches there.
@@ -574,10 +576,8 @@ impl ChunkStore {
         let commit_started = std::time::Instant::now();
 
         let chunk_dir = chunk_data_dir(&disk.mount_path, chunk_id);
-        let wal_dir_path = wal_dir(&disk.mount_path);
 
         fs::create_dir_all(&chunk_dir).await.map_err(DtfsError::Io)?;
-        fs::create_dir_all(&wal_dir_path).await.map_err(DtfsError::Io)?;
 
         // Bug K — fsync the tmp .dat *before* the rename. The streaming
         // put_chunk path in server.rs only flushed (not sync_all'd) so
@@ -616,23 +616,12 @@ impl ChunkStore {
         let dat_existed = check(fs::try_exists(&final_dat_path).await)?;
         let already_present = dat_existed && check(fs::try_exists(&final_meta_path).await)?;
 
-        // 1. WAL entry first.
-        let wal_entry = WalEntry {
-            operation: WalOperation::PutChunk,
-            chunk_id: chunk_id.as_hex(),
-            disk_path: disk.mount_path.to_string_lossy().to_string(),
-            timestamp_ms: now_millis(),
-        };
-        // CR-4-4 — op-keyed WAL name so a same-id put and delete never
-        // share (and clobber) one WAL file.
-        let wal_path = wal_dir_path.join(format!("{}.put.wal.json", chunk_id.as_hex()));
-        let wal_started = std::time::Instant::now();
-        write_wal_entry(&wal_path, &wal_entry).await?;
-        if let Some(o) = obs {
-            o.put_wal_us.observe_duration(wal_started.elapsed());
-        }
-
-        // 2. Atomic rename tmp → final.
+        // 1. Atomic rename tmp → final. No put WAL (#160): a crash before
+        // the chunk-dir fsync below leaves a subset of the two renames, and
+        // each subset is safe without replay: a `.dat` without `.meta` is
+        // repaired from its id on read/scrub (or quarantined on mismatch),
+        // a `.meta` without `.dat` is never treated as a copy. Scrub's
+        // `.meta` repair takes this chunk lock, so it never runs mid-commit.
         let rename_started = std::time::Instant::now();
         fs::rename(tmp_path, &final_dat_path)
             .await
@@ -657,7 +646,7 @@ impl ChunkStore {
             tracing::warn!(chunk_id = %chunk_id, error = %e, "dat mtime stamp failed after rename; delete guard sees the tmp mtime");
         }
 
-        // 3. Write the meta sidecar. CR-4-2 (DATA-2) — atomic tmp+rename
+        // 2. Write the meta sidecar. CR-4-2 (DATA-2) — atomic tmp+rename
         // instead of a direct `File::create` at the final path: a crash
         // mid-write of the direct create left a torn (partial/0-byte)
         // `.meta` at the path readers use, which `get_chunk_meta` would
@@ -675,16 +664,14 @@ impl ChunkStore {
         let meta_json = match serde_json::to_string_pretty(&meta) {
             Ok(j) => j,
             Err(e) => {
-                cleanup_after_failed_commit(dat_existed, &final_dat_path, &final_meta_path, &wal_path).await;
+                cleanup_after_failed_commit(dat_existed, &final_dat_path, &final_meta_path).await;
                 return Err(DtfsError::Serialization(e.to_string()));
             }
         };
         // Bug L — ONE chunk-dir fsync after both renames (.dat and .meta)
         // makes both directory entries durable before the put is acked; a
         // rename's dir update can otherwise be lost on XFS/ext4. A crash
-        // before it leaves any subset of the two renames: put-WAL replay
-        // repairs/rolls back a .dat without .meta and drops a .meta
-        // without .dat.
+        // before it leaves any subset of the two renames (see step 1).
         let meta_started = std::time::Instant::now();
         let meta_written = match write_meta_atomic_no_dir_sync(&disk.mount_path, &final_meta_path, &meta_json).await {
             Ok(()) => fsync_dir(&chunk_dir).await,
@@ -696,23 +683,17 @@ impl ChunkStore {
         if let Err(e) = meta_written {
             // CR-4-3 (DATA-4) — the `.dat` is already committed (renamed)
             // at this point; a failure writing its `.meta` companion must
-            // not leave a `.dat` with no matching `.meta` (nor a stale WAL
-            // entry) behind.
+            // not leave a `.dat` with no matching `.meta` behind.
             tracing::warn!(chunk_id = %chunk_id, already_present, error = %e, "meta write failed after dat rename");
-            cleanup_after_failed_commit(dat_existed, &final_dat_path, &final_meta_path, &wal_path).await;
+            cleanup_after_failed_commit(dat_existed, &final_dat_path, &final_meta_path).await;
             return Err(e);
         }
-
-        // 4. Clear WAL. Not fsynced: a put WAL that reappears after a
-        // crash finds a complete .dat + parseable .meta and replays as a
-        // no-op (recover_from_wal, PutChunk arm).
-        let _ = fs::remove_file(&wal_path).await;
 
         if let Some(ix) = self.last_read.get(disk_id as usize).and_then(|x| x.as_ref()) {
             ix.insert(chunk_id.0, now_millis(), size);
         }
 
-        // 5. Counters — skip for a re-upload of an already-complete chunk
+        // 3. Counters — skip for a re-upload of an already-complete chunk
         // (CR-4-6 / CO-5-5 parity).
         if !already_present {
             self.chunk_count.fetch_add(1, Ordering::Relaxed);
@@ -1017,6 +998,19 @@ impl ChunkStore {
             != MetaRepair::NotRepairable
     }
 
+    /// Scrub's `.meta` repair, under the chunk lock: it waits for an
+    /// in-flight commit or delete of the id (the put writes no WAL to skip
+    /// on), then re-hashes; a `.dat` the commit cleanup or a delete removed
+    /// meanwhile is NotRepairable and no `.meta` is written, and a `.meta`
+    /// the commit wrote keeps its fields.
+    async fn repair_meta_locked(&self, disk_root: &Path, dat_path: &Path, chunk_hex: &str, size: u64) -> MetaRepair {
+        let Ok(id) = ChunkId::from_hex(chunk_hex) else {
+            return MetaRepair::NotRepairable;
+        };
+        let _guard = self.chunk_locks[Self::chunk_lock_index(&id)].lock().await;
+        try_repair_meta_from_dat(disk_root, dat_path, chunk_hex, size).await
+    }
+
     /// Re-enqueue chunks sitting in `<disk>/.dtfs/quarantine/*.dat.bad` for
     /// corruption reporting. `pending_corruption` is in-memory only and
     /// quarantined chunks are no longer in `chunks/`, so scrub never finds
@@ -1211,7 +1205,8 @@ impl ChunkStore {
     /// Recover from WAL after a crash.
     ///
     /// Replays all WAL entries found across all disks:
-    /// - For incomplete `PutChunk` writes: cleans up any leftover tmp files.
+    /// - For `PutChunk` entries (written only by older builds; the put
+    ///   writes no WAL now): repairs or rolls back the half-committed chunk.
     /// - For incomplete `DeleteChunk` writes: completes the deletion.
     ///
     /// Returns the number of recovered (cleaned up) entries.
@@ -1441,10 +1436,9 @@ impl ChunkStore {
 
     /// Run a scrub on all chunks on a specific disk.
     ///
-    /// Skips chunks whose WAL entry exists (P0-5: chunk is currently being
-    /// written or replicated — scrubbing it would race with the atomic
-    /// `.dat.tmp` → `.dat` rename and the subsequent `.meta` write, producing
-    /// spurious "missing" or "size_mismatch" verdicts).
+    /// Skips chunks with a delete WAL entry (P0-5: a delete in flight). A
+    /// put in flight writes no WAL: its `.dat` is complete once renamed, and
+    /// the `.meta` repair waits for the put's chunk lock (`repair_meta_locked`).
     #[cfg(test)]
     pub async fn scrub_disk(
         &self,
@@ -1543,11 +1537,8 @@ impl ChunkStore {
                         .unwrap_or_default()
                         .to_string();
 
-                    // P0-5: skip chunks with an outstanding WAL entry.
-                    // The WAL is written before a put_chunk starts and
-                    // removed only once the .meta has been fsynced, so its
-                    // presence reliably indicates an in-flight write or
-                    // replication into the destination disk.
+                    // P0-5: skip chunks with an outstanding delete WAL entry
+                    // (written before the unlinks, removed after them).
                     if !chunk_hex.is_empty() && wal_entry_exists(&wal, &chunk_hex) {
                         skipped_in_flight += 1;
                         tracing::debug!(
@@ -1599,7 +1590,7 @@ impl ChunkStore {
                             // sidecar was lost (e.g. CR-4-2's window before
                             // this fix), so repair `.meta` instead of
                             // quarantining a healthy chunk.
-                            match try_repair_meta_from_dat(
+                            match self.repair_meta_locked(
                                 disk_path, &path, &chunk_hex, file_meta.len(),
                             ).await {
                                 MetaRepair::Repaired => {
@@ -1630,7 +1621,7 @@ impl ChunkStore {
                             // Unreadable `.meta` (EIO, EISDIR, ...): the
                             // bytes may still be fine, so try the repair
                             // before declaring the chunk corrupt.
-                            match try_repair_meta_from_dat(
+                            match self.repair_meta_locked(
                                 disk_path, &path, &chunk_hex, file_meta.len(),
                             ).await {
                                 MetaRepair::Repaired => {
@@ -1656,7 +1647,7 @@ impl ChunkStore {
                             // logic for a `.meta` that exists but fails to
                             // parse (torn/0-byte, CR-4-2's window before
                             // this fix).
-                            match try_repair_meta_from_dat(
+                            match self.repair_meta_locked(
                                 disk_path, &path, &chunk_hex, file_meta.len(),
                             ).await {
                                 MetaRepair::Repaired => {
@@ -1680,7 +1671,7 @@ impl ChunkStore {
                         // The .meta may be the damaged side: the chunk id is
                         // the content address, so re-hash the .dat against it
                         // and repair the sidecar when it matches.
-                        match try_repair_meta_from_dat(
+                        match self.repair_meta_locked(
                             disk_path, &path, &chunk_hex, file_meta.len(),
                         ).await {
                             MetaRepair::Repaired => {
@@ -1710,7 +1701,7 @@ impl ChunkStore {
                                 if digest != chunk_meta.checksum {
                                     // Same as the size case: only a mismatch
                                     // against the chunk id is corruption.
-                                    match try_repair_meta_from_dat(
+                                    match self.repair_meta_locked(
                                         disk_path, &path, &chunk_hex, file_meta.len(),
                                     ).await {
                                         MetaRepair::Repaired => {
@@ -2046,17 +2037,12 @@ fn wal_dir(disk_path: &Path) -> PathBuf {
     disk_path.join(".dtfs").join("wal")
 }
 
-/// CR-4-4 follow-up — does ANY WAL entry exist for this chunk id, under
-/// either the op-keyed names (`<id>.put.wal.json` / `<id>.delete.wal.json`)
-/// or the legacy `<id>.wal.json`? `commit_chunk_from_tmp_inner` and
-/// `delete_chunk_idempotent_on_disk` write the op-keyed names; anything
-/// that needs to detect "this chunk has an in-flight write/delete"
-/// (currently just the scrub P0-5 skip) must check all three names, not
-/// just the legacy one, or CR-4-4's WAL rename silently broke the
-/// detection.
+/// Does a delete WAL entry exist for this chunk id (`<id>.delete.wal.json`,
+/// or the legacy `<id>.wal.json` of an older build)? The scrub P0-5 skip.
+/// The put writes no WAL; a `<id>.put.wal.json` of an older build is
+/// replayed and removed at boot, before scrub starts.
 fn wal_entry_exists(wal_dir: &Path, chunk_hex: &str) -> bool {
-    wal_dir.join(format!("{chunk_hex}.put.wal.json")).exists()
-        || wal_dir.join(format!("{chunk_hex}.delete.wal.json")).exists()
+    wal_dir.join(format!("{chunk_hex}.delete.wal.json")).exists()
         || wal_dir.join(format!("{chunk_hex}.wal.json")).exists()
 }
 
@@ -2129,29 +2115,14 @@ async fn write_meta_atomic_no_dir_sync(
 
 /// CR-4-3 (DATA-4) — after `.dat` has been renamed into place, any later
 /// failure (writing `.meta`, etc.) must not leave a committed `.dat`
-/// without its `.meta` companion, nor a stale WAL entry that would
-/// re-trigger recovery against a chunk that no longer exists. Removing all
-/// three is safe even when some of them were never created.
-async fn cleanup_after_dat_committed(final_dat_path: &Path, final_meta_path: &Path, wal_path: &Path) {
-    let _ = fs::remove_file(final_dat_path).await;
-    let _ = fs::remove_file(final_meta_path).await;
-    let _ = fs::remove_file(wal_path).await;
-}
-
-/// A re-upload over a pre-existing `.dat` that fails after the rename must
-/// not destroy that replica: bytes are content-addressed so the `.dat`
-/// stays valid (a missing/torn `.meta` is repaired by scrub); only the WAL
-/// entry is removed.
-async fn cleanup_after_failed_commit(
-    dat_existed: bool,
-    final_dat_path: &Path,
-    final_meta_path: &Path,
-    wal_path: &Path,
-) {
-    if dat_existed {
-        let _ = fs::remove_file(wal_path).await;
-    } else {
-        cleanup_after_dat_committed(final_dat_path, final_meta_path, wal_path).await;
+/// without its `.meta` companion. Removing both is safe even when the
+/// `.meta` was never created. A re-upload over a pre-existing `.dat` keeps
+/// it: bytes are content-addressed so the `.dat` stays valid (a
+/// missing/torn `.meta` is repaired on read or scrub).
+async fn cleanup_after_failed_commit(dat_existed: bool, final_dat_path: &Path, final_meta_path: &Path) {
+    if !dat_existed {
+        let _ = fs::remove_file(final_dat_path).await;
+        let _ = fs::remove_file(final_meta_path).await;
     }
 }
 
@@ -2494,43 +2465,12 @@ mod tests {
         assert_eq!(repaired.checksum, chunk_id.0);
     }
 
-    // ── CR-4-4 follow-up — P0-5 in-flight skip must recognise every WAL
-    // name CR-4-4 introduced, not just the legacy one. Without this, a
-    // chunk whose `.dat` has just been renamed into place but whose
-    // `.meta` isn't written yet (put_chunk mid-commit, WAL still present)
-    // is no longer skipped by scrub: CR-4-1's repair-from-dat path then
-    // races commit_chunk_from_tmp_inner's own write_meta_atomic call.
+    // ── P0-5 — scrub skips a chunk with a delete WAL entry. A put writes
+    // no WAL; scrub vs an in-flight put is
+    // `scrub_meta_repair_waits_for_in_flight_commit`.
 
-    /// `.dat` present, no `.meta`, and an op-keyed `<id>.put.wal.json`
-    /// present (the name `commit_chunk_from_tmp_inner` actually writes)
-    /// must still be skipped as in-flight: not checked, not repaired, not
-    /// reported corrupt, and scrub must not touch `.meta` at all.
-    #[tokio::test]
-    async fn cr_4_4_scrub_skips_in_flight_chunk_with_put_wal_name() {
-        let (store, tmp) = make_test_store().await;
-        let disk = store.disk_paths()[0].clone();
-
-        let data = b"cr-4-4-in-flight-put-wal";
-        let chunk_id = ChunkId::from_bytes(checksum::compute(data));
-        let dir = chunk_data_dir(&disk, &chunk_id);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(chunk_data_path(&disk, &chunk_id), data).unwrap();
-        // No .meta — mid-commit, exactly the window write_meta_atomic
-        // hasn't reached yet.
-        let wal_path = wal_dir(tmp.path()).join(format!("{}.put.wal.json", chunk_id.as_hex()));
-        std::fs::create_dir_all(wal_path.parent().unwrap()).unwrap();
-        std::fs::write(&wal_path, b"{}").unwrap();
-
-        let res = store.scrub_disk(&disk, ScrubLevel::Deep).await.unwrap();
-        assert_eq!(res.chunks_checked, 0, "in-flight chunk must not be examined at all");
-        assert_eq!(res.chunks_meta_repaired, 0, "must not race write_meta_atomic with a repair");
-        assert!(res.corrupt_chunk_ids.is_empty());
-        assert!(!chunk_meta_path(&disk, &chunk_id).exists(), "scrub must not write a .meta here");
-    }
-
-    /// Same scenario, but with the legacy `<id>.wal.json` name (an older
-    /// data node build, or a WAL entry the streaming test-only `put_chunk`
-    /// path still writes) — must be skipped identically.
+    /// `.dat` present, no `.meta`, legacy `<id>.wal.json` (an older build's
+    /// put or delete): skipped, not checked, not repaired.
     #[tokio::test]
     async fn cr_4_4_scrub_skips_in_flight_chunk_with_legacy_wal_name() {
         let (store, tmp) = make_test_store().await;
@@ -2734,12 +2674,10 @@ mod tests {
         let data = b"metrics-put-and-scrub";
         let id = ChunkId::from_bytes(checksum::compute(data));
         let (fsync0, ren0, meta0, commit0) = (o.put_fsync_dat_us.count(), o.put_rename_us.count(), o.put_meta_us.count(), o.put_commit_us.count());
-        let wal0 = o.put_wal_us.count();
         let (bytes0, puts0) = (o.put_bytes.get(), o.puts.get());
         store.put_chunk(&id, data, &vol, DiskTier::Hot).await.unwrap();
         assert!(o.put_fsync_dat_us.count() > fsync0 && o.put_rename_us.count() > ren0);
         assert!(o.put_meta_us.count() > meta0 && o.put_commit_us.count() > commit0);
-        assert!(o.put_wal_us.count() > wal0);
         assert!(o.put_bytes.get() >= bytes0 + data.len() as u64 && o.puts.get() > puts0);
 
         let (chk0, sb0, bad0, q0) = (o.scrub_chunks.get(), o.scrub_bytes.get(), o.scrub_corrupt.get(), o.quarantines.get());
@@ -3645,12 +3583,12 @@ mod tests {
         wal_path
     }
 
-    /// Commit of a new chunk costs exactly 5 syncs: tmp .dat, WAL file,
-    /// WAL dir, .meta tmp, one chunk-dir fsync covering both renames.
+    /// Commit of a new chunk costs exactly 3 syncs: tmp .dat, .meta tmp,
+    /// one chunk-dir fsync covering both renames (no put WAL).
     #[tokio::test]
-    async fn commit_new_chunk_does_five_syncs() {
+    async fn commit_new_chunk_does_three_syncs() {
         let (store, _tmp) = make_test_store().await;
-        let payload = b"five-syncs-per-chunk";
+        let payload = b"three-syncs-per-chunk";
         let (tmp_path, id) = write_streaming_tmp(&store, payload).await;
         let before = SYNC_CALLS.with(|c| c.get());
         let (meta, _) = store
@@ -3658,7 +3596,7 @@ mod tests {
             .await
             .unwrap();
         let syncs = SYNC_CALLS.with(|c| c.get()) - before;
-        assert_eq!(syncs, 5, "fsync budget per new chunk");
+        assert_eq!(syncs, 3, "fsync budget per new chunk");
         assert_eq!(meta.size, payload.len() as u64);
         assert_eq!(store.get_chunk_meta(&id).await.unwrap().checksum, id.0);
         assert_eq!(store.get_chunk(&id).await.unwrap().as_ref(), payload);
@@ -3765,6 +3703,282 @@ mod tests {
         store.recover_from_wal().await.unwrap();
 
         assert!(meta_path.exists());
+    }
+
+    // ---- no put WAL: crash points, scrub vs in-flight commit, property ----
+
+    /// On-disk state of a put of `payload` that crashed before its chunk-dir
+    /// fsync: `dat`/`meta` = which rename survived; the tmp of a rename that
+    /// did not survive is left in `tmp/`. No WAL entry (the put writes none).
+    async fn crash_mid_put(disk: &Path, payload: &[u8], dat: bool, meta: bool) -> ChunkId {
+        let id = ChunkId::from_bytes(checksum::compute(payload));
+        tokio::fs::create_dir_all(chunk_data_dir(disk, &id)).await.unwrap();
+        let tmp = tmp_dir(disk);
+        if dat {
+            tokio::fs::write(chunk_data_path(disk, &id), payload).await.unwrap();
+        } else {
+            tokio::fs::write(tmp.join(streaming_tmp_name()), payload).await.unwrap();
+        }
+        if meta {
+            write_put_meta(disk, &id, payload.len() as u64).await;
+        } else {
+            tokio::fs::write(tmp.join(format!("{}.meta.tmp", uuid::Uuid::new_v4())), b"{").await.unwrap();
+        }
+        id
+    }
+
+    /// The `.meta` a put of `id` writes, for volume `vol-put`.
+    async fn write_put_meta(disk: &Path, id: &ChunkId, size: u64) {
+        let m = ChunkMeta {
+            id: id.clone(),
+            size,
+            checksum: id.0,
+            created_at: 0,
+            volume_id: VolumeId::new("vol-put".to_string()),
+            replication_factor: 1,
+        };
+        write_meta_atomic(disk, &chunk_meta_path(disk, id), &serde_json::to_string(&m).unwrap()).await.unwrap();
+    }
+
+    /// The data node boot sequence (main.rs): WAL replay, rescan, tmp sweep.
+    async fn reboot(disk: &Path) -> ChunkStore {
+        let s = open_store_at(disk.to_path_buf());
+        s.recover_from_wal().await.unwrap();
+        s.rescan_existing_chunks().await.unwrap();
+        s.reclaim_orphan_streaming_tmps();
+        s
+    }
+
+    /// Ids `ListChunks` (the orphan reaper's view) reports.
+    async fn listed_ids(store: &ChunkStore) -> Vec<String> {
+        store.list_chunks_page("", 1000).await.unwrap().into_iter().map(|c| c.0).collect()
+    }
+
+    /// Every crash point of a put without a WAL (which renames the lost
+    /// chunk-dir fsync kept) converges after boot plus one quick scrub: tmps
+    /// swept; a surviving `.dat` gets its `.meta` back and becomes visible to
+    /// the reaper; a `.meta` without `.dat` is inert (not listed, not
+    /// counted, no copy to read or replicate).
+    #[tokio::test]
+    async fn crash_points_without_put_wal_converge() {
+        for (dat, meta) in [(false, false), (true, false), (false, true), (true, true)] {
+            let (_s, tmp) = make_test_store().await;
+            let payload = format!("crash-point-{dat}-{meta}");
+            let id = crash_mid_put(tmp.path(), payload.as_bytes(), dat, meta).await;
+
+            let store = reboot(tmp.path()).await;
+            assert_eq!(std::fs::read_dir(tmp_dir(tmp.path())).unwrap().count(), 0, "({dat},{meta}) tmps swept");
+            assert_eq!(store.stats().total_chunks, dat as u64, "({dat},{meta}) rescan counts .dat files only");
+            assert_eq!(store.chunk_copies(&id).await.len(), dat as usize);
+            assert_eq!(store.replication_source(&id).await.is_some(), dat);
+            assert_eq!(listed_ids(&store).await.len(), (dat && meta) as usize, "({dat},{meta}) listed before scrub");
+
+            let res = store.scrub_disk(tmp.path(), ScrubLevel::Quick).await.unwrap();
+            assert!(res.corrupt_chunk_ids.is_empty() && res.chunks_missing == 0, "({dat},{meta}) {res:?}");
+            assert_eq!(res.chunks_meta_repaired, (dat && !meta) as u64);
+            let want: Vec<String> = if dat { vec![id.as_hex()] } else { vec![] };
+            assert_eq!(listed_ids(&store).await, want, "({dat},{meta}) listed after scrub");
+            if dat {
+                assert_eq!(store.get_chunk_meta(&id).await.unwrap().checksum, id.0);
+                assert_eq!(store.get_chunk(&id).await.unwrap().as_ref(), payload.as_bytes());
+            }
+        }
+    }
+
+    /// Negative: a crash-left `.dat` without `.meta` that does not hash to
+    /// its id (storage that dropped a confirmed sync) is quarantined by
+    /// rename on the first scrub, never listed.
+    #[tokio::test]
+    async fn crash_left_bad_dat_without_meta_is_quarantined() {
+        let (_s, tmp) = make_test_store().await;
+        let id = crash_mid_put(tmp.path(), b"expected-bytes", true, false).await;
+        tokio::fs::write(chunk_data_path(tmp.path(), &id), b"torn-bytes").await.unwrap();
+
+        let store = reboot(tmp.path()).await;
+        let res = store.scrub_disk(tmp.path(), ScrubLevel::Quick).await.unwrap();
+
+        assert_eq!(res.corrupt_chunk_ids, vec![id.as_hex()]);
+        assert!(!chunk_data_path(tmp.path(), &id).exists());
+        assert!(tmp.path().join(".dtfs").join("quarantine").join(format!("{}.dat.bad", id.as_hex())).exists());
+        assert!(listed_ids(&store).await.is_empty());
+    }
+
+    /// A `.meta` left without its `.dat` does not skew a later put of the
+    /// same id: counted once, the put's `.meta` wins, listed.
+    #[tokio::test]
+    async fn put_over_meta_without_dat_counts_once() {
+        let (_s, tmp) = make_test_store().await;
+        crash_mid_put(tmp.path(), b"meta-only-then-put", false, true).await;
+        let store = reboot(tmp.path()).await;
+
+        let id = commit_payload(&store, b"meta-only-then-put").await;
+
+        assert_eq!(store.stats().total_chunks, 1);
+        assert_eq!(store.get_chunk_meta(&id).await.unwrap().volume_id, VolumeId::new("default".to_string()));
+        assert_eq!(listed_ids(&store).await, vec![id.as_hex()]);
+    }
+
+    /// Scrub racing an in-flight commit (`.dat` renamed, `.meta` not yet):
+    /// with no put WAL to skip on, scrub's `.meta` repair waits for the
+    /// chunk lock the commit holds, then keeps the put's `.meta` fields.
+    #[tokio::test]
+    async fn scrub_meta_repair_waits_for_in_flight_commit() {
+        let (store, tmp) = make_test_store().await;
+        let disk = tmp.path().to_path_buf();
+        let payload = b"in-flight-commit";
+        let id = crash_mid_put(&disk, payload, true, false).await;
+        let guard = store.chunk_locks[ChunkStore::chunk_lock_index(&id)].lock().await;
+        let commit = async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            assert!(!chunk_meta_path(&disk, &id).exists(), "scrub wrote a .meta while the commit held the chunk lock");
+            write_put_meta(&disk, &id, payload.len() as u64).await;
+            drop(guard);
+        };
+
+        let (res, ()) = tokio::join!(store.scrub_disk(&disk, ScrubLevel::Deep), commit);
+
+        let res = res.unwrap();
+        assert!(res.corrupt_chunk_ids.is_empty(), "{res:?}");
+        assert_eq!((res.chunks_checked, res.chunks_healthy), (1, 1));
+        assert_eq!(store.get_chunk_meta(&id).await.unwrap().volume_id, VolumeId::new("vol-put".to_string()));
+    }
+
+    /// Negative: scrub racing a commit that fails after the `.dat` rename
+    /// (cleanup unlinks the `.dat`) leaves no `.meta` behind and reports
+    /// nothing: the chunk vanished, it is neither missing nor corrupt.
+    #[tokio::test]
+    async fn scrub_racing_failed_commit_leaves_no_meta() {
+        let (store, tmp) = make_test_store().await;
+        let disk = tmp.path().to_path_buf();
+        let id = crash_mid_put(&disk, b"failed-commit", true, false).await;
+        let guard = store.chunk_locks[ChunkStore::chunk_lock_index(&id)].lock().await;
+        let commit = async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            assert!(!chunk_meta_path(&disk, &id).exists(), "scrub wrote a .meta while the commit held the chunk lock");
+            tokio::fs::remove_file(chunk_data_path(&disk, &id)).await.unwrap();
+            drop(guard);
+        };
+
+        let (res, ()) = tokio::join!(store.scrub_disk(&disk, ScrubLevel::Quick), commit);
+
+        let res = res.unwrap();
+        assert!(res.corrupt_chunk_ids.is_empty(), "{res:?}");
+        assert_eq!((res.chunks_checked, res.chunks_missing, res.chunks_corrupt), (0, 0, 0));
+        assert!(!chunk_meta_path(&disk, &id).exists(), "no .meta without its .dat");
+        assert!(store.drain_pending_corruption().is_empty());
+    }
+
+    /// GetChunk's store side with verify_on_read: first copy whose bytes hash
+    /// to the id (`.meta` rebuilt under the lock when absent).
+    async fn read_verified(store: &ChunkStore, id: &ChunkId) -> Option<Vec<u8>> {
+        for (_mount, dat, size) in store.chunk_copies(id).await {
+            if store.get_chunk_meta(id).await.is_err() && !store.repair_meta_for_read(id, &dat, size).await {
+                continue;
+            }
+            if matches!(hash_chunk_file_incrementally(&dat, size).await, Ok(d) if d == id.0) {
+                return Some(tokio::fs::read(&dat).await.unwrap());
+            }
+        }
+        None
+    }
+
+    /// Property: random sequences of put (each racing a scrub), crash mid-put
+    /// (any subset of the two renames) + reboot, plain reboot, scrub and read.
+    /// After every step: an acked chunk has a `.dat` with its bytes, the
+    /// put's `.meta`, is listed and reads back; nothing listed lacks a
+    /// `.dat`; every `.meta` names its own id and size; nothing is
+    /// quarantined (no op corrupts bytes); right after a reboot the chunk
+    /// count equals the `.dat` files.
+    #[tokio::test]
+    async fn prop_put_crash_scrub_read_keep_acked_chunks_intact() {
+        let payloads: Vec<Vec<u8>> = (0..6).map(|i| format!("prop-chunk-{i}-").repeat(i + 1).into_bytes()).collect();
+        let ids: Vec<ChunkId> = payloads.iter().map(|p| ChunkId::from_bytes(checksum::compute(p))).collect();
+        for seed in 1..=40u64 {
+            let (first, tmp) = make_test_store().await;
+            let disk = tmp.path().to_path_buf();
+            let mut store = first;
+            let mut acked = std::collections::BTreeSet::new();
+            let mut rng = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            for step in 0..25 {
+                rng ^= rng << 13;
+                rng ^= rng >> 7;
+                rng ^= rng << 17;
+                let i = ((rng >> 8) % payloads.len() as u64) as usize;
+                let (p, id) = (&payloads[i], &ids[i]);
+                let ctx = format!("seed {seed} step {step} op {} chunk {i}", rng % 5);
+                let level = if rng & 64 == 0 { ScrubLevel::Quick } else { ScrubLevel::Deep };
+                let mut rebooted = false;
+                match rng % 5 {
+                    0 => {
+                        let (tmp_path, _) = store.allocate_streaming_tmp(DiskTier::Hot).unwrap();
+                        tokio::fs::write(&tmp_path, p).await.unwrap();
+                        let vol = VolumeId::new("vol-put".to_string());
+                        let (put, scrub) = tokio::join!(
+                            store.commit_chunk_from_tmp(id, &tmp_path, &vol, DiskTier::Hot, p.len() as u64, id.0),
+                            store.scrub_disk(&disk, level)
+                        );
+                        put.unwrap();
+                        let scrub = scrub.unwrap();
+                        assert!(scrub.corrupt_chunk_ids.is_empty() && scrub.chunks_missing == 0, "{ctx}: {scrub:?}");
+                        acked.insert(i);
+                    }
+                    1 => {
+                        // A crashed re-upload of an acked chunk renames identical
+                        // bytes over it: only its tmp can be left behind.
+                        if !acked.contains(&i) {
+                            crash_mid_put(&disk, p, rng & 128 == 0, rng & 256 == 0).await;
+                        }
+                        store = reboot(&disk).await;
+                        rebooted = true;
+                    }
+                    2 => {
+                        let res = store.scrub_disk(&disk, level).await.unwrap();
+                        assert!(res.corrupt_chunk_ids.is_empty() && res.chunks_missing == 0, "{ctx}: {res:?}");
+                    }
+                    3 => {
+                        let got = read_verified(&store, id).await;
+                        if acked.contains(&i) {
+                            assert_eq!(got.as_deref(), Some(&p[..]), "{ctx}: acked chunk must read back");
+                        }
+                    }
+                    _ => {
+                        store = reboot(&disk).await;
+                        rebooted = true;
+                    }
+                }
+
+                let listed = listed_ids(&store).await;
+                let mut dats = 0u64;
+                for (j, (pj, idj)) in payloads.iter().zip(&ids).enumerate() {
+                    let dat = chunk_data_path(&disk, idj);
+                    let meta = chunk_meta_path(&disk, idj);
+                    let parsed = std::fs::read_to_string(&meta).ok().map(|s| {
+                        serde_json::from_str::<ChunkMeta>(&s).unwrap_or_else(|e| panic!("{ctx}: torn .meta of {j}: {e}"))
+                    });
+                    if let Some(m) = &parsed {
+                        assert_eq!((&m.id, m.size, m.checksum), (idj, pj.len() as u64, idj.0), "{ctx}: .meta of {j}");
+                    }
+                    if dat.exists() {
+                        dats += 1;
+                        assert_eq!(&std::fs::read(&dat).unwrap(), pj, "{ctx}: .dat of {j}");
+                    }
+                    if acked.contains(&j) {
+                        assert!(dat.exists(), "{ctx}: acked {j} lost its .dat");
+                        let m = parsed.unwrap_or_else(|| panic!("{ctx}: acked {j} has no .meta"));
+                        assert_eq!(m.volume_id, VolumeId::new("vol-put".to_string()), "{ctx}: put's .meta of {j} replaced");
+                        assert!(listed.contains(&idj.as_hex()), "{ctx}: acked {j} not listed");
+                    }
+                    if listed.contains(&idj.as_hex()) {
+                        assert!(dat.exists(), "{ctx}: {j} listed without .dat");
+                    }
+                }
+                let quarantine = disk.join(".dtfs").join("quarantine");
+                assert!(!quarantine.exists() || std::fs::read_dir(&quarantine).unwrap().count() == 0, "{ctx}: quarantined");
+                if rebooted {
+                    assert_eq!(store.stats().total_chunks, dats, "{ctx}: rescan count");
+                }
+            }
+        }
     }
 
     /// Bug M — `recover_from_wal` must be safe to call on a clean

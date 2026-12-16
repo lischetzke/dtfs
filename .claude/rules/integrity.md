@@ -21,19 +21,26 @@ text there.
    fsync). Never `File::create` at the final path. An unparseable `.meta`
    is treated as missing. The put commit alone uses
    `write_meta_atomic_no_dir_sync` and fsyncs the chunk dir ONCE after
-   both the `.dat` and `.meta` renames, before the WAL delete (5 syncs per
-   new chunk; the WAL delete itself is not fsynced).
+   both the `.dat` and `.meta` renames, before the ack (3 syncs per new
+   chunk, no put WAL). A crash before that fsync leaves a subset of the
+   renames: a `.dat` without `.meta` is rebuilt on read/scrub from the id
+   (quarantined on mismatch); a `.meta` without `.dat` is inert (nothing
+   treats a `.meta` alone as a copy: listing, counters, reads and
+   replication key on the `.dat`).
 4. Counters (`bytes_stored`, `chunk_count`) update only after `.meta` is
    durable, and only for a genuinely new chunk.
 5. Any put error removes the tmp; an error AFTER the `.dat` rename removes
-   `.dat`, `.meta` and the WAL entry (`cleanup_after_dat_committed`),
-   except a `.dat` that existed before the rename (only the WAL goes).
-   Put-WAL replay rebuilds a missing/torn `.meta` from a `.dat` that hashes
-   to its id and rolls back only a mismatch, removes a `.meta` whose
-   `.dat` is missing, and is a no-op for a complete chunk. Commit stamps the `.dat` mtime
+   `.dat` and `.meta` (`cleanup_after_failed_commit`), except a `.dat`
+   that existed before the rename (kept). The put writes no WAL;
+   `<id>.put.wal.json` files of older builds are still replayed at boot
+   (rebuild a missing/torn `.meta` from a `.dat` that hashes to its id,
+   roll back only a mismatch, remove a `.meta` whose `.dat` is missing,
+   no-op for a complete chunk). Commit stamps the `.dat` mtime
    to commit time (the `if_mtime_le_ms` delete guard reads it).
-   Put and delete of the same id serialize on the 256-way striped chunk
-   lock; WAL names are op-keyed (`.put.wal.json` / `.delete.wal.json`).
+   Put, delete, quarantine and every `.meta` repair (read and scrub) of
+   the same id serialize on the 256-way striped chunk lock, so scrub never
+   repairs mid-commit; scrub skips a chunk only for a delete WAL
+   (`.delete.wal.json`, legacy `.wal.json`).
    The PutChunk commit and the DeleteChunk unlink run in a spawned task
    (`server::detached`): a cancelled RPC cannot stop them midway. A panic
    in the put commit task removes only the tmp (`detached_commit`).
