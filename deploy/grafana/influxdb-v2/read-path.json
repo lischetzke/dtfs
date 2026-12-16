@@ -159,7 +159,7 @@
       "id": 2,
       "type": "stat",
       "title": "Fetch rate",
-      "description": "Bytes per second the FUSE clients fetch from data nodes (cache hits excluded), summed over the selection. Should follow the number of active streams.",
+      "description": "Bytes per second the FUSE clients fetch from data nodes (cache hits excluded), summed over the selection. Compare with returned to readers (bytes handed to read() callers); fetched well above returned means readahead or retries over-fetch. Should follow the number of active streams.",
       "datasource": {
         "type": "influxdb",
         "uid": "${DS_INFLUXDB}"
@@ -179,7 +179,16 @@
           },
           "refId": "A",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_fuse_get_chunk_bytes\" and r._field == \"value\")\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> derivative(unit: 1s, nonNegative: true)\n  |> map(fn: (r) => ({r with _field: \"throughput\"}))\n  |> group(columns: [\"_field\"])\n  |> aggregateWindow(every: v.windowPeriod, fn: sum, createEmpty: false)\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_fuse_get_chunk_bytes\" and r._field == \"value\")\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> derivative(unit: 1s, nonNegative: true)\n  |> map(fn: (r) => ({r with _field: \"fetched\"}))\n  |> group(columns: [\"_field\"])\n  |> aggregateWindow(every: v.windowPeriod, fn: sum, createEmpty: false)\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+        },
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "${DS_INFLUXDB}"
+          },
+          "refId": "B",
+          "hide": false,
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_fuse_read_bytes\" and r._field == \"value\")\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> derivative(unit: 1s, nonNegative: true)\n  |> map(fn: (r) => ({r with _field: \"returned to readers\"}))\n  |> group(columns: [\"_field\"])\n  |> aggregateWindow(every: v.windowPeriod, fn: sum, createEmpty: false)\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         }
       ],
       "fieldConfig": {
@@ -1075,7 +1084,7 @@
       "id": 17,
       "type": "timeseries",
       "title": "Readahead fetched vs wasted bytes",
-      "description": "Bytes prefetched per second against bytes discarded unread (budget: cache was full, drop: file closed or seeked). Wasted close to fetched means readahead burns bandwidth for nothing.",
+      "description": "Bytes prefetched per second against bytes evicted or dropped without serving a read (cache full, file closed or seeked). Wasted close to fetched means readahead burns bandwidth for nothing.",
       "datasource": {
         "type": "influxdb",
         "uid": "${DS_INFLUXDB}"
@@ -1104,7 +1113,7 @@
           },
           "refId": "B",
           "hide": false,
-          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_fuse_readahead_evicted_bytes\" and r._field == \"value\")\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> derivative(unit: 1s, nonNegative: true)\n  |> map(fn: (r) => ({r with _field: \"wasted\" + \" \" + r.node + \" \" + (if exists r.reason then r.reason else \"-\")}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_fuse_readahead_unused_bytes\" and r._field == \"value\")\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> derivative(unit: 1s, nonNegative: true)\n  |> map(fn: (r) => ({r with _field: \"wasted\" + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
         }
       ],
       "fieldConfig": {
@@ -1403,6 +1412,85 @@
       }
     },
     {
+      "id": 38,
+      "type": "timeseries",
+      "title": "Readahead hits, joins and misses",
+      "description": "Chunk reads per second by how readahead served them: hit (already in the readahead cache), join (waited on an in-flight prefetch), miss (fetched in the foreground). Many misses on a sequential stream mean readahead is not keeping ahead.",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "${DS_INFLUXDB}"
+      },
+      "interval": "10s",
+      "gridPos": {
+        "h": 9,
+        "w": 24,
+        "x": 0,
+        "y": 69
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "${DS_INFLUXDB}"
+          },
+          "refId": "A",
+          "hide": false,
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_fuse_readahead_hits\" and r._field == \"value\")\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> derivative(unit: 1s, nonNegative: true)\n  |> map(fn: (r) => ({r with _field: \"hits\" + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+        },
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "${DS_INFLUXDB}"
+          },
+          "refId": "B",
+          "hide": false,
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_fuse_readahead_joins\" and r._field == \"value\")\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> derivative(unit: 1s, nonNegative: true)\n  |> map(fn: (r) => ({r with _field: \"joins\" + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+        },
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "${DS_INFLUXDB}"
+          },
+          "refId": "C",
+          "hide": false,
+          "query": "from(bucket: \"${bucket}\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"dtfs_fuse_readahead_misses\" and r._field == \"value\")\n  |> filter(fn: (r) => r.dc =~ /^${dc:regex}$/ and r.role =~ /^${role:regex}$/ and r.node =~ /^${node:regex}$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> derivative(unit: 1s, nonNegative: true)\n  |> map(fn: (r) => ({r with _field: \"misses\" + \" \" + r.node}))\n  |> group(columns: [\"_field\"])\n  |> keep(columns: [\"_time\", \"_value\", \"_field\"])"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "gradientMode": "opacity",
+            "showPoints": "never",
+            "spanNulls": 30000,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
       "id": 22,
       "type": "row",
       "title": "Replica selection / sources",
@@ -1412,7 +1500,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 69
+        "y": 78
       }
     },
     {
@@ -1429,7 +1517,7 @@
         "h": 9,
         "w": 24,
         "x": 0,
-        "y": 70
+        "y": 79
       },
       "targets": [
         {
@@ -1490,7 +1578,7 @@
         "h": 9,
         "w": 24,
         "x": 0,
-        "y": 79
+        "y": 88
       },
       "targets": [
         {
@@ -1552,7 +1640,7 @@
         "h": 9,
         "w": 24,
         "x": 0,
-        "y": 88
+        "y": 97
       },
       "targets": [
         {
@@ -1613,7 +1701,7 @@
         "h": 9,
         "w": 12,
         "x": 0,
-        "y": 97
+        "y": 106
       },
       "targets": [
         {
@@ -1674,7 +1762,7 @@
         "h": 9,
         "w": 12,
         "x": 12,
-        "y": 97
+        "y": 106
       },
       "targets": [
         {
@@ -1740,7 +1828,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 106
+        "y": 115
       }
     },
     {
@@ -1757,7 +1845,7 @@
         "h": 9,
         "w": 12,
         "x": 0,
-        "y": 107
+        "y": 116
       },
       "targets": [
         {
@@ -1827,7 +1915,7 @@
         "h": 9,
         "w": 12,
         "x": 12,
-        "y": 107
+        "y": 116
       },
       "targets": [
         {
@@ -1884,7 +1972,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 116
+        "y": 125
       }
     },
     {
@@ -1901,7 +1989,7 @@
         "h": 9,
         "w": 12,
         "x": 0,
-        "y": 117
+        "y": 126
       },
       "targets": [
         {
@@ -1990,7 +2078,7 @@
         "h": 9,
         "w": 12,
         "x": 12,
-        "y": 117
+        "y": 126
       },
       "targets": [
         {
@@ -2052,7 +2140,7 @@
         "h": 9,
         "w": 12,
         "x": 0,
-        "y": 126
+        "y": 135
       },
       "targets": [
         {
@@ -2113,7 +2201,7 @@
         "h": 9,
         "w": 12,
         "x": 12,
-        "y": 126
+        "y": 135
       },
       "targets": [
         {
@@ -2174,7 +2262,7 @@
         "h": 9,
         "w": 12,
         "x": 0,
-        "y": 135
+        "y": 144
       },
       "targets": [
         {
@@ -2235,7 +2323,7 @@
         "h": 9,
         "w": 12,
         "x": 12,
-        "y": 135
+        "y": 144
       },
       "targets": [
         {

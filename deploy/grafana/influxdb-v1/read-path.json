@@ -141,7 +141,7 @@
       "id": 2,
       "type": "stat",
       "title": "Fetch rate",
-      "description": "Bytes per second the FUSE clients fetch from data nodes (cache hits excluded), summed over the selection. Should follow the number of active streams.",
+      "description": "Bytes per second the FUSE clients fetch from data nodes (cache hits excluded), summed over the selection. Compare with returned to readers (bytes handed to read() callers); fetched well above returned means readahead or retries over-fetch. Should follow the number of active streams.",
       "datasource": {
         "type": "influxdb",
         "uid": "${DS_INFLUXDB}"
@@ -163,8 +163,20 @@
           "hide": false,
           "rawQuery": true,
           "resultFormat": "time_series",
-          "alias": "throughput",
+          "alias": "fetched",
           "query": "SELECT sum(\"r\") AS \"rate\" FROM (SELECT non_negative_derivative(last(\"value\"), 1s) AS \"r\" FROM \"dtfs_fuse_get_chunk_bytes\" WHERE $timeFilter AND \"dc\" =~ /^$dc$/ AND \"role\" =~ /^$role$/ AND \"node\" =~ /^$node$/ GROUP BY time($__interval), \"node\", \"tier\", \"src_dc\" fill(null)) WHERE $timeFilter GROUP BY time($__interval) fill(null)"
+        },
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "${DS_INFLUXDB}"
+          },
+          "refId": "B",
+          "hide": false,
+          "rawQuery": true,
+          "resultFormat": "time_series",
+          "alias": "returned to readers",
+          "query": "SELECT sum(\"r\") AS \"rate\" FROM (SELECT non_negative_derivative(last(\"value\"), 1s) AS \"r\" FROM \"dtfs_fuse_read_bytes\" WHERE $timeFilter AND \"dc\" =~ /^$dc$/ AND \"role\" =~ /^$role$/ AND \"node\" =~ /^$node$/ GROUP BY time($__interval), \"node\" fill(null)) WHERE $timeFilter GROUP BY time($__interval) fill(null)"
         }
       ],
       "fieldConfig": {
@@ -1114,7 +1126,7 @@
       "id": 17,
       "type": "timeseries",
       "title": "Readahead fetched vs wasted bytes",
-      "description": "Bytes prefetched per second against bytes discarded unread (budget: cache was full, drop: file closed or seeked). Wasted close to fetched means readahead burns bandwidth for nothing.",
+      "description": "Bytes prefetched per second against bytes evicted or dropped without serving a read (cache full, file closed or seeked). Wasted close to fetched means readahead burns bandwidth for nothing.",
       "datasource": {
         "type": "influxdb",
         "uid": "${DS_INFLUXDB}"
@@ -1148,8 +1160,8 @@
           "hide": false,
           "rawQuery": true,
           "resultFormat": "time_series",
-          "alias": "wasted $tag_node $tag_reason",
-          "query": "SELECT non_negative_derivative(last(\"value\"), 1s) AS \"rate\" FROM \"dtfs_fuse_readahead_evicted_bytes\" WHERE $timeFilter AND \"dc\" =~ /^$dc$/ AND \"role\" =~ /^$role$/ AND \"node\" =~ /^$node$/ GROUP BY time($__interval), \"node\", \"reason\" fill(null)"
+          "alias": "wasted $tag_node",
+          "query": "SELECT non_negative_derivative(last(\"value\"), 1s) AS \"rate\" FROM \"dtfs_fuse_readahead_unused_bytes\" WHERE $timeFilter AND \"dc\" =~ /^$dc$/ AND \"role\" =~ /^$role$/ AND \"node\" =~ /^$node$/ GROUP BY time($__interval), \"node\" fill(null)"
         }
       ],
       "fieldConfig": {
@@ -1466,6 +1478,94 @@
       }
     },
     {
+      "id": 38,
+      "type": "timeseries",
+      "title": "Readahead hits, joins and misses",
+      "description": "Chunk reads per second by how readahead served them: hit (already in the readahead cache), join (waited on an in-flight prefetch), miss (fetched in the foreground). Many misses on a sequential stream mean readahead is not keeping ahead.",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "${DS_INFLUXDB}"
+      },
+      "interval": "10s",
+      "gridPos": {
+        "h": 9,
+        "w": 24,
+        "x": 0,
+        "y": 69
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "${DS_INFLUXDB}"
+          },
+          "refId": "A",
+          "hide": false,
+          "rawQuery": true,
+          "resultFormat": "time_series",
+          "alias": "hits $tag_node",
+          "query": "SELECT non_negative_derivative(last(\"value\"), 1s) AS \"rate\" FROM \"dtfs_fuse_readahead_hits\" WHERE $timeFilter AND \"dc\" =~ /^$dc$/ AND \"role\" =~ /^$role$/ AND \"node\" =~ /^$node$/ GROUP BY time($__interval), \"node\" fill(null)"
+        },
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "${DS_INFLUXDB}"
+          },
+          "refId": "B",
+          "hide": false,
+          "rawQuery": true,
+          "resultFormat": "time_series",
+          "alias": "joins $tag_node",
+          "query": "SELECT non_negative_derivative(last(\"value\"), 1s) AS \"rate\" FROM \"dtfs_fuse_readahead_joins\" WHERE $timeFilter AND \"dc\" =~ /^$dc$/ AND \"role\" =~ /^$role$/ AND \"node\" =~ /^$node$/ GROUP BY time($__interval), \"node\" fill(null)"
+        },
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "${DS_INFLUXDB}"
+          },
+          "refId": "C",
+          "hide": false,
+          "rawQuery": true,
+          "resultFormat": "time_series",
+          "alias": "misses $tag_node",
+          "query": "SELECT non_negative_derivative(last(\"value\"), 1s) AS \"rate\" FROM \"dtfs_fuse_readahead_misses\" WHERE $timeFilter AND \"dc\" =~ /^$dc$/ AND \"role\" =~ /^$role$/ AND \"node\" =~ /^$node$/ GROUP BY time($__interval), \"node\" fill(null)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "gradientMode": "opacity",
+            "showPoints": "never",
+            "spanNulls": 30000,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
       "id": 22,
       "type": "row",
       "title": "Replica selection / sources",
@@ -1475,7 +1575,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 69
+        "y": 78
       }
     },
     {
@@ -1492,7 +1592,7 @@
         "h": 9,
         "w": 24,
         "x": 0,
-        "y": 70
+        "y": 79
       },
       "targets": [
         {
@@ -1556,7 +1656,7 @@
         "h": 9,
         "w": 24,
         "x": 0,
-        "y": 79
+        "y": 88
       },
       "targets": [
         {
@@ -1621,7 +1721,7 @@
         "h": 9,
         "w": 24,
         "x": 0,
-        "y": 88
+        "y": 97
       },
       "targets": [
         {
@@ -1685,7 +1785,7 @@
         "h": 9,
         "w": 12,
         "x": 0,
-        "y": 97
+        "y": 106
       },
       "targets": [
         {
@@ -1749,7 +1849,7 @@
         "h": 9,
         "w": 12,
         "x": 12,
-        "y": 97
+        "y": 106
       },
       "targets": [
         {
@@ -1821,7 +1921,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 106
+        "y": 115
       }
     },
     {
@@ -1838,7 +1938,7 @@
         "h": 9,
         "w": 12,
         "x": 0,
-        "y": 107
+        "y": 116
       },
       "targets": [
         {
@@ -1914,7 +2014,7 @@
         "h": 9,
         "w": 12,
         "x": 12,
-        "y": 107
+        "y": 116
       },
       "targets": [
         {
@@ -1974,7 +2074,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 116
+        "y": 125
       }
     },
     {
@@ -1991,7 +2091,7 @@
         "h": 9,
         "w": 12,
         "x": 0,
-        "y": 117
+        "y": 126
       },
       "targets": [
         {
@@ -2092,7 +2192,7 @@
         "h": 9,
         "w": 12,
         "x": 12,
-        "y": 117
+        "y": 126
       },
       "targets": [
         {
@@ -2157,7 +2257,7 @@
         "h": 9,
         "w": 12,
         "x": 0,
-        "y": 126
+        "y": 135
       },
       "targets": [
         {
@@ -2221,7 +2321,7 @@
         "h": 9,
         "w": 12,
         "x": 12,
-        "y": 126
+        "y": 135
       },
       "targets": [
         {
@@ -2285,7 +2385,7 @@
         "h": 9,
         "w": 12,
         "x": 0,
-        "y": 135
+        "y": 144
       },
       "targets": [
         {
@@ -2349,7 +2449,7 @@
         "h": 9,
         "w": 12,
         "x": 12,
-        "y": 135
+        "y": 144
       },
       "targets": [
         {
