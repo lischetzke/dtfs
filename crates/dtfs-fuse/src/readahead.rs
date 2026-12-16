@@ -150,7 +150,7 @@ pub struct ReadAheadEngine {
     /// Currently pending prefetch tasks keyed by cache key.
     pending: Arc<DashMap<String, PendingPrefetch>>,
     /// Cached prefetched chunk data keyed by cache key.
-    cache: Arc<DashMap<String, (u64, Bytes)>>,
+    cache: Arc<DashMap<String, CacheEntry>>,
     /// Bug CE — running total of bytes held in `cache`, kept in sync with
     /// every insert/evict so the cache is bounded by SIZE, not entry count.
     /// A whole chunk can be up to 128 MB; the old 256-entry count bound x
@@ -203,10 +203,21 @@ pub(crate) const RECENT_PREFETCH_FILES: usize = 8;
 /// Monotonic insertion stamp for the prefetch cache (oldest-first eviction).
 static CACHE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// Cache value: insertion stamp, bytes, and whether a read was ever served
+/// from it (`fuse_readahead_unused_bytes` counts entries that leave unserved).
+type CacheEntry = (u64, Bytes, AtomicBool);
+
+/// Bytes of an entry leaving the cache that never served a read.
+fn count_unused(e: &CacheEntry) {
+    if !e.2.load(Ordering::Relaxed) {
+        crate::metrics::fm().ra_unused_bytes.add(e.1.len() as u64);
+    }
+}
+
 /// Remove the oldest-inserted entry other than `keep`, subtracting its
 /// bytes. Returns false when there is nothing evictable.
 fn evict_oldest(
-    cache: &DashMap<String, (u64, Bytes)>,
+    cache: &DashMap<String, CacheEntry>,
     cache_bytes: &AtomicUsize,
     keep: Option<&str>,
 ) -> bool {
@@ -217,9 +228,10 @@ fn evict_oldest(
         .map(|e| e.key().clone());
     match victim {
         Some(k) => {
-            if let Some((_, (_, v))) = cache.remove(&k) {
-                cache_bytes.fetch_sub(v.len(), Ordering::Relaxed);
-                crate::metrics::fm().ra_evicted_bytes.add(v.len() as u64);
+            if let Some((_, e)) = cache.remove(&k) {
+                cache_bytes.fetch_sub(e.1.len(), Ordering::Relaxed);
+                crate::metrics::fm().ra_evicted_bytes.add(e.1.len() as u64);
+                count_unused(&e);
             }
             true
         }
@@ -230,9 +242,10 @@ fn evict_oldest(
 /// Empty the cache entry by entry, subtracting each removed length, so a
 /// concurrent insert/evict keeps `cache_bytes` consistent (a bulk
 /// `store(0)` raced a `fetch_sub` and wrapped the counter).
-fn drain_cache(cache: &DashMap<String, (u64, Bytes)>, cache_bytes: &AtomicUsize) {
-    cache.retain(|_, (_, v)| {
-        cache_bytes.fetch_sub(v.len(), Ordering::Relaxed);
+fn drain_cache(cache: &DashMap<String, CacheEntry>, cache_bytes: &AtomicUsize) {
+    cache.retain(|_, e| {
+        cache_bytes.fetch_sub(e.1.len(), Ordering::Relaxed);
+        count_unused(e);
         false
     });
 }
@@ -309,11 +322,12 @@ impl ReadAheadEngine {
     /// fn (not `&self`) so the prefetch task can call it with cloned `Arc`s.
     /// Keeps at least the just-stored entry; best-effort, never rejects.
     fn store_in_cache(
-        cache: &DashMap<String, (u64, Bytes)>,
+        cache: &DashMap<String, CacheEntry>,
         cache_bytes: &std::sync::atomic::AtomicUsize,
         max_cache_bytes: usize,
         key: String,
         data: Bytes,
+        served: bool,
     ) {
         use std::sync::atomic::Ordering;
         let incoming = data.len();
@@ -321,8 +335,11 @@ impl ReadAheadEngine {
         // and subtracts its length never underflows the counter.
         cache_bytes.fetch_add(incoming, Ordering::Relaxed);
         let seq = CACHE_SEQ.fetch_add(1, Ordering::Relaxed);
-        if let Some((_, old)) = cache.insert(key.clone(), (seq, data)) {
+        if let Some((_, old, old_served)) = cache.insert(key.clone(), (seq, data, AtomicBool::new(served))) {
             cache_bytes.fetch_sub(old.len(), Ordering::Relaxed);
+            if !old_served.load(Ordering::Relaxed) {
+                crate::metrics::fm().ra_unused_bytes.add(old.len() as u64);
+            }
         }
         // Evict oldest-inserted first until under budget, never dropping
         // the entry just stored.
@@ -480,7 +497,10 @@ impl ReadAheadEngine {
     /// or `None` if it has not been fetched yet.
     pub fn get_cached(&self, node_addr: &str, chunk_id: &str) -> Option<Bytes> {
         let key = cache_key(node_addr, chunk_id);
-        self.cache.get(&key).map(|entry| entry.value().1.clone())
+        self.cache.get(&key).map(|entry| {
+            entry.value().2.store(true, Ordering::Relaxed);
+            entry.value().1.clone()
+        })
     }
 
     /// Insert a chunk that the foreground read path just fetched. Without
@@ -495,6 +515,7 @@ impl ReadAheadEngine {
             self.max_cache_bytes.load(Ordering::Relaxed),
             key,
             data,
+            true,
         );
     }
 
@@ -683,6 +704,7 @@ impl ReadAheadEngine {
                         max_cache_bytes,
                         pending_key.clone(),
                         data.clone(),
+                        false,
                     );
                     // #151: release joined readers before the disk write.
                     let _ = done_tx.send(true);
@@ -759,7 +781,7 @@ impl Drop for ReadAheadEngine {
 ///  * Normal → `shrink_to_bytes(configured)`: restore the operator budget.
 #[derive(Clone)]
 pub struct ReadAheadCacheController {
-    cache: Arc<DashMap<String, (u64, Bytes)>>,
+    cache: Arc<DashMap<String, CacheEntry>>,
     cache_bytes: Arc<AtomicUsize>,
     pending: Arc<DashMap<String, PendingPrefetch>>,
     max_cache_bytes: Arc<AtomicUsize>,
@@ -983,6 +1005,29 @@ mod tests {
         engine.cache_controller().shrink_to_bytes(1024 * 1024);
         assert!(engine.get_cached("node:9000", "chunk5").is_some());
         assert!(engine.get_cached("node:9000", "chunk4").is_none());
+    }
+
+    /// `fuse_readahead_unused_bytes` counts only entries that leave the cache
+    /// without having served a read (`get_cached` marks one served).
+    #[test]
+    fn unused_bytes_count_only_entries_never_served() {
+        let cache: DashMap<String, CacheEntry> = DashMap::new();
+        let bytes = AtomicUsize::new(0);
+        let m = crate::metrics::fm();
+        let store = |k: &str, n: usize, served: bool| {
+            ReadAheadEngine::store_in_cache(&cache, &bytes, usize::MAX, k.to_string(), Bytes::from(vec![0u8; n]), served)
+        };
+        store("a", 1001, false);
+        store("b", 2003, true);
+        let before = m.ra_unused_bytes.get();
+        drain_cache(&cache, &bytes);
+        assert_eq!(m.ra_unused_bytes.get() - before, 1001, "only the unserved entry counts");
+        // A served-after-insert entry does not count either.
+        store("c", 4007, false);
+        cache.get("c").unwrap().value().2.store(true, Ordering::Relaxed);
+        let before = m.ra_unused_bytes.get();
+        drain_cache(&cache, &bytes);
+        assert_eq!(m.ra_unused_bytes.get() - before, 0);
     }
 
     /// Draining while inserts race must leave the byte counter equal to

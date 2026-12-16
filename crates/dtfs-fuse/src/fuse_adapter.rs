@@ -725,7 +725,10 @@ impl Filesystem for DtfsFuse3Adapter {
         );
         timed(Op::Read, async {
             match self.fs.read(fh, offset, size).await {
-                Ok(data) => Ok(ReplyData { data }),
+                Ok(data) => {
+                    crate::metrics::fm().read_bytes.add(data.len() as u64);
+                    Ok(ReplyData { data })
+                }
                 Err(e) => {
                     warn!(fh, error = %e, "fuse3 read failed");
                     Err(Errno::from(libc::EIO))

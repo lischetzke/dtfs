@@ -314,6 +314,9 @@ sampled every 5 s.
 | `fuse_readahead_issued`, `fuse_readahead_failed`, `fuse_readahead_bytes` | C | | Readahead activity |
 | `fuse_readahead_get_us` | H | | Readahead GetChunk latency |
 | `fuse_readahead_evicted_bytes` | C | `reason` (`budget`, `drop`) | Readahead bytes discarded |
+| `fuse_read_bytes` | C | | Bytes returned to the kernel by successful read() replies (what readers actually got; `fuse_get_chunk_bytes` counts demand fetches only) |
+| `fuse_readahead_hits`, `fuse_readahead_joins`, `fuse_readahead_misses` | C | | Per chunk transition of a handle (the first read of a chunk index after another): served from the readahead memory cache, waited on a started prefetch, or fetched by the read itself (single-flight waiters count as misses; disk-cache hits count in none of the three) |
+| `fuse_readahead_unused_bytes` | C | | Bytes of readahead cache entries evicted, replaced or dropped without ever having served a read (a subset of `fuse_readahead_evicted_bytes`, plus replaced entries) |
 | `fuse_readahead_cache_bytes`, `fuse_readahead_budget_bytes`, `fuse_readahead_pending` | G | | Readahead cache state |
 | `fuse_readahead_mode` | G | `mode` | Current readahead mode (1) |
 | `fuse_readahead_window_chunks` | G | | Prefetch window |

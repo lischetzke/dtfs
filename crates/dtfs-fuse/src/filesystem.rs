@@ -1789,6 +1789,9 @@ impl DtfsFilesystem {
                     let m = crate::metrics::fm();
                     m.cache_hit_mem.inc();
                     m.cache_hit_mem_bytes.add(cached.len() as u64);
+                    if is_new_chunk_for_fh {
+                        m.ra_hits.inc();
+                    }
                     chunk_data = Some(cached);
                     // Bug AV (AV-4-1c) — notify the data-node so its
                     // per-DC counter reflects this read even though we
@@ -1859,6 +1862,9 @@ impl DtfsFilesystem {
                             "readahead prefetch join hit"
                         );
                         crate::metrics::fm().ra_join.inc();
+                        if is_new_chunk_for_fh {
+                            crate::metrics::fm().ra_joins.inc();
+                        }
                         chunk_data = Some(joined);
                         if cache_hit_notify_addr.is_none() {
                             cache_hit_notify_addr = Some(cand.clone());
@@ -1922,6 +1928,9 @@ impl DtfsFilesystem {
                 // fetch it exactly once, not N times over the (possibly
                 // 40 Mbps) link.
                 crate::metrics::fm().cache_miss.inc();
+                if is_new_chunk_for_fh {
+                    crate::metrics::fm().ra_misses.inc();
+                }
                 let replicas = chunk.replicas_with_tiers();
                 match claim_foreground_fetch(&self.foreground_inflight, &chunk.chunk_id) {
                     ForegroundFetchClaim::Waiter(mut rx) => {
