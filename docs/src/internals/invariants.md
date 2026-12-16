@@ -191,12 +191,17 @@ tests would otherwise exercise against half-fixed code.
   on the `.dat` (it stays as a few hundred bytes of garbage until the id
   is put again). The put WAL was also scrub's in-flight marker (P0-5):
   scrub's `.meta` repair now takes the chunk lock instead, so it waits for
-  the commit and keeps the put's `.meta` fields, and writes nothing when
-  the commit's failure cleanup or a delete removed the `.dat` meanwhile.
+  the commit, then leaves a `.meta` that already matches the verified
+  bytes untouched (not counted as a repair), and writes nothing when the
+  commit's failure cleanup or a delete removed the `.dat` meanwhile. A
+  put counts a chunk only when no `.dat` existed before its rename (the
+  rescan counts a `.dat` without `.meta` too).
   `<id>.put.wal.json` files of older builds are still replayed at boot;
   `data_put_wal_us` is gone. Pinned by `commit_new_chunk_does_three_syncs`,
   `crash_points_without_put_wal_converge`,
+  `put_over_dat_without_meta_counts_once`,
   `scrub_meta_repair_waits_for_in_flight_commit`,
+  `real_commits_racing_scrub_keep_put_meta`,
   `scrub_racing_failed_commit_leaves_no_meta` and
   `prop_put_crash_scrub_read_keep_acked_chunks_intact`.
 

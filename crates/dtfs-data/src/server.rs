@@ -86,7 +86,8 @@ async fn detached<T: Send + 'static>(
 
 /// `detached` for the put commit. The commit removes its tmp on every
 /// error it returns; a panic in the task does not, so remove it here
-/// (best effort). A `.dat` + WAL left by the panic is put-WAL replay's job.
+/// (best effort). A `.dat` without `.meta` left by the panic is rebuilt
+/// from its chunk id on read or scrub.
 async fn detached_commit<T: Send + 'static>(
     tmp_path: std::path::PathBuf,
     fut: impl std::future::Future<Output = dtfs_common::error::DtfsResult<T>> + Send + 'static,

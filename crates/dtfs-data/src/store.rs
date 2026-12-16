@@ -1003,11 +1003,13 @@ impl ChunkStore {
     /// in-flight commit or delete of the id (the put writes no WAL to skip
     /// on), then re-hashes; a `.dat` the commit cleanup or a delete removed
     /// meanwhile is NotRepairable and no `.meta` is written, and a `.meta`
-    /// the commit wrote keeps its fields.
+    /// the commit wrote is left as is (AlreadyHealthy).
     async fn repair_meta_locked(&self, disk_root: &Path, dat_path: &Path, chunk_hex: &str, size: u64) -> MetaRepair {
         let Ok(id) = ChunkId::from_hex(chunk_hex) else {
             return MetaRepair::NotRepairable;
         };
+        #[cfg(test)]
+        REPAIR_LOCK_WAITERS.lock().unwrap().push(chunk_hex.to_string());
         let _guard = self.chunk_locks[Self::chunk_lock_index(&id)].lock().await;
         try_repair_meta_from_dat(disk_root, dat_path, chunk_hex, size).await
     }
@@ -1599,7 +1601,7 @@ impl ChunkStore {
                                     result.chunks_healthy += 1;
                                     continue;
                                 }
-                                MetaRepair::HashOkWriteFailed => {
+                                MetaRepair::HashOkWriteFailed | MetaRepair::AlreadyHealthy => {
                                     result.chunks_healthy += 1;
                                     continue;
                                 }
@@ -1630,7 +1632,7 @@ impl ChunkStore {
                                     result.chunks_healthy += 1;
                                     continue;
                                 }
-                                MetaRepair::HashOkWriteFailed => {
+                                MetaRepair::HashOkWriteFailed | MetaRepair::AlreadyHealthy => {
                                     result.chunks_healthy += 1;
                                     continue;
                                 }
@@ -1656,7 +1658,7 @@ impl ChunkStore {
                                     result.chunks_healthy += 1;
                                     continue;
                                 }
-                                MetaRepair::HashOkWriteFailed => {
+                                MetaRepair::HashOkWriteFailed | MetaRepair::AlreadyHealthy => {
                                     result.chunks_healthy += 1;
                                     continue;
                                 }
@@ -1680,7 +1682,7 @@ impl ChunkStore {
                                 result.chunks_healthy += 1;
                                 continue;
                             }
-                            MetaRepair::HashOkWriteFailed => {
+                            MetaRepair::HashOkWriteFailed | MetaRepair::AlreadyHealthy => {
                                 result.chunks_healthy += 1;
                                 continue;
                             }
@@ -1710,7 +1712,7 @@ impl ChunkStore {
                                             result.chunks_healthy += 1;
                                             continue;
                                         }
-                                        MetaRepair::HashOkWriteFailed => {
+                                        MetaRepair::HashOkWriteFailed | MetaRepair::AlreadyHealthy => {
                                             result.chunks_healthy += 1;
                                             continue;
                                         }
@@ -1814,6 +1816,11 @@ async fn try_repair_meta_from_dat(
         .await
         .ok()
         .and_then(|b| serde_json::from_slice::<ChunkMeta>(&b).ok());
+    // A commit or repair that finished while the caller waited for the chunk
+    // lock already wrote a `.meta` matching the verified bytes.
+    if old.as_ref().is_some_and(|o| o.id == chunk_id && o.size == size && o.checksum == digest) {
+        return MetaRepair::AlreadyHealthy;
+    }
     let (volume_id, replication_factor, created_at) = match old {
         Some(o) => (o.volume_id, o.replication_factor, o.created_at),
         None => (VolumeId::new("default".to_string()), 1, chrono::Utc::now().timestamp()),
@@ -1852,6 +1859,10 @@ async fn try_repair_meta_from_dat(
 enum MetaRepair {
     Repaired,
     HashOkWriteFailed,
+    /// The `.dat` verified and the `.meta` already matched it (a commit or
+    /// repair finished while the caller waited for the chunk lock): nothing
+    /// written, not counted as a repair.
+    AlreadyHealthy,
     NotRepairable,
 }
 
@@ -2176,6 +2187,11 @@ thread_local! {
     static SYNC_CALLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
+// Test hook: chunk ids whose scrub `.meta` repair is about to wait for the
+// chunk lock (process-wide; tests use unique ids).
+#[cfg(test)]
+static REPAIR_LOCK_WAITERS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
 #[inline]
 fn note_sync() {
     #[cfg(test)]
@@ -2469,6 +2485,26 @@ mod tests {
     // ── P0-5 — scrub skips a chunk with a delete WAL entry. A put writes
     // no WAL; scrub vs an in-flight put is
     // `scrub_meta_repair_waits_for_in_flight_commit`.
+
+    /// `.dat` present, no `.meta`, op-keyed `<id>.delete.wal.json` (the
+    /// name `delete_chunk_idempotent_guarded` writes): skipped, not checked,
+    /// not repaired, no `.meta` written.
+    #[tokio::test]
+    async fn scrub_skips_chunk_with_delete_wal_name() {
+        let (store, tmp) = make_test_store().await;
+        let disk = store.disk_paths()[0].clone();
+        let data = b"in-flight-delete-wal";
+        let chunk_id = ChunkId::from_bytes(checksum::compute(data));
+        std::fs::create_dir_all(chunk_data_dir(&disk, &chunk_id)).unwrap();
+        std::fs::write(chunk_data_path(&disk, &chunk_id), data).unwrap();
+        std::fs::write(wal_dir(tmp.path()).join(format!("{}.delete.wal.json", chunk_id.as_hex())), b"{}").unwrap();
+
+        let res = store.scrub_disk(&disk, ScrubLevel::Deep).await.unwrap();
+
+        assert_eq!((res.chunks_checked, res.chunks_meta_repaired), (0, 0));
+        assert!(res.corrupt_chunk_ids.is_empty());
+        assert!(!chunk_meta_path(&disk, &chunk_id).exists());
+    }
 
     /// `.dat` present, no `.meta`, legacy `<id>.wal.json` (an older build's
     /// put or delete): skipped, not checked, not repaired.
@@ -2803,6 +2839,33 @@ mod tests {
         assert_eq!(
             try_repair_meta_from_dat(&disk, &dat, &id.as_hex(), data.len() as u64).await,
             MetaRepair::Repaired
+        );
+    }
+
+    /// A `.meta` that already matches a verified `.dat` is left untouched
+    /// (no rewrite, not a repair); a matching `.meta` never hides a `.dat`
+    /// that does not hash to its id.
+    #[tokio::test]
+    async fn repair_of_matching_meta_writes_nothing_but_still_hashes() {
+        let (store, _tmp) = make_test_store().await;
+        let disk = store.disk_paths()[0].clone();
+        let data = b"already-healthy-meta";
+        let id = ChunkId::from_bytes(checksum::compute(data));
+        store.put_chunk(&id, data, &VolumeId::new("media".to_string()), DiskTier::Hot).await.unwrap();
+        let (dat, meta) = (chunk_data_path(&disk, &id), chunk_meta_path(&disk, &id));
+        let before = (std::fs::read(&meta).unwrap(), std::fs::metadata(&meta).unwrap().modified().unwrap());
+
+        assert_eq!(
+            try_repair_meta_from_dat(&disk, &dat, &id.as_hex(), data.len() as u64).await,
+            MetaRepair::AlreadyHealthy
+        );
+        let after = (std::fs::read(&meta).unwrap(), std::fs::metadata(&meta).unwrap().modified().unwrap());
+        assert_eq!(after, before, ".meta must not be rewritten");
+
+        std::fs::write(&dat, b"already-healthy-metX").unwrap();
+        assert_eq!(
+            try_repair_meta_from_dat(&disk, &dat, &id.as_hex(), data.len() as u64).await,
+            MetaRepair::NotRepairable
         );
     }
 
@@ -3837,9 +3900,23 @@ mod tests {
         assert_eq!(listed_ids(&store).await, vec![id.as_hex()]);
     }
 
+    /// Wait until scrub's `.meta` repair of `id` is queued on the chunk lock
+    /// (`repair_meta_locked` registers right before it awaits the stripe).
+    async fn wait_for_repair_waiter(id: &ChunkId) {
+        let hex = id.as_hex();
+        for _ in 0..1000 {
+            if REPAIR_LOCK_WAITERS.lock().unwrap().contains(&hex) {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("scrub never queued on the chunk lock of {hex}");
+    }
+
     /// Scrub racing an in-flight commit (`.dat` renamed, `.meta` not yet):
-    /// with no put WAL to skip on, scrub's `.meta` repair waits for the
-    /// chunk lock the commit holds, then keeps the put's `.meta` fields.
+    /// with no put WAL to skip on, scrub's `.meta` repair queues on the
+    /// chunk lock the commit holds, writes nothing while blocked, and after
+    /// the commit finds the put's `.meta` intact (no rewrite, no repair).
     #[tokio::test]
     async fn scrub_meta_repair_waits_for_in_flight_commit() {
         let (store, tmp) = make_test_store().await;
@@ -3848,18 +3925,70 @@ mod tests {
         let id = crash_mid_put(&disk, payload, true, false).await;
         let guard = store.chunk_locks[ChunkStore::chunk_lock_index(&id)].lock().await;
         let commit = async {
-            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            wait_for_repair_waiter(&id).await;
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             assert!(!chunk_meta_path(&disk, &id).exists(), "scrub wrote a .meta while the commit held the chunk lock");
             write_put_meta(&disk, &id, payload.len() as u64).await;
+            let written = std::fs::read(chunk_meta_path(&disk, &id)).unwrap();
             drop(guard);
+            written
         };
 
-        let (res, ()) = tokio::join!(store.scrub_disk(&disk, ScrubLevel::Deep), commit);
+        let (res, written) = tokio::join!(store.scrub_disk(&disk, ScrubLevel::Deep), commit);
 
         let res = res.unwrap();
         assert!(res.corrupt_chunk_ids.is_empty(), "{res:?}");
-        assert_eq!((res.chunks_checked, res.chunks_healthy), (1, 1));
-        assert_eq!(store.get_chunk_meta(&id).await.unwrap().volume_id, VolumeId::new("vol-put".to_string()));
+        assert_eq!((res.chunks_checked, res.chunks_healthy, res.chunks_meta_repaired), (1, 1, 0));
+        assert_eq!(std::fs::read(chunk_meta_path(&disk, &id)).unwrap(), written, "put's .meta rewritten");
+    }
+
+    /// Real commits racing a scrub loop on a multi-threaded runtime: every
+    /// committed chunk keeps the put's `.meta`, scrub reports no fault and
+    /// counts no repair, and the counters match the chunks.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn real_commits_racing_scrub_keep_put_meta() {
+        let (store, tmp) = make_test_store().await;
+        let store = Arc::new(store);
+        let disk = tmp.path().to_path_buf();
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let scrubber = {
+            let (s, d, done) = (store.clone(), disk.clone(), done.clone());
+            tokio::spawn(async move {
+                let mut repaired = 0;
+                while !done.load(Ordering::Relaxed) {
+                    let r = s.scrub_disk(&d, ScrubLevel::Deep).await.unwrap();
+                    assert!(r.corrupt_chunk_ids.is_empty() && r.chunks_missing == 0, "{r:?}");
+                    repaired += r.chunks_meta_repaired;
+                    tokio::task::yield_now().await;
+                }
+                repaired
+            })
+        };
+        let puts: Vec<_> = (0..64)
+            .map(|i| {
+                let s = store.clone();
+                tokio::spawn(async move {
+                    let p = format!("real-commit-race-{i}-").repeat(2048).into_bytes();
+                    let id = ChunkId::from_bytes(checksum::compute(&p));
+                    let (tmp_path, _) = s.allocate_streaming_tmp(DiskTier::Hot).unwrap();
+                    tokio::fs::write(&tmp_path, &p).await.unwrap();
+                    let vol = VolumeId::new("vol-put".to_string());
+                    s.commit_chunk_from_tmp(&id, &tmp_path, &vol, DiskTier::Hot, p.len() as u64, id.0).await.unwrap();
+                    id
+                })
+            })
+            .collect();
+        let mut ids = Vec::new();
+        for h in puts {
+            ids.push(h.await.unwrap());
+        }
+        done.store(true, Ordering::Relaxed);
+        assert_eq!(scrubber.await.unwrap(), 0, "a scrub counted a repair of a committed chunk");
+        for id in &ids {
+            let m = store.get_chunk_meta(id).await.unwrap();
+            assert_eq!((m.checksum, m.volume_id), (id.0, VolumeId::new("vol-put".to_string())));
+        }
+        assert_eq!(store.stats().total_chunks, 64);
     }
 
     /// Negative: scrub racing a commit that fails after the `.dat` rename
@@ -3872,7 +4001,8 @@ mod tests {
         let id = crash_mid_put(&disk, b"failed-commit", true, false).await;
         let guard = store.chunk_locks[ChunkStore::chunk_lock_index(&id)].lock().await;
         let commit = async {
-            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            wait_for_repair_waiter(&id).await;
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             assert!(!chunk_meta_path(&disk, &id).exists(), "scrub wrote a .meta while the commit held the chunk lock");
             tokio::fs::remove_file(chunk_data_path(&disk, &id)).await.unwrap();
             drop(guard);
