@@ -22,7 +22,8 @@ text there.
    is treated as missing. The put commit alone uses
    `write_meta_atomic_no_dir_sync` and fsyncs the chunk dir ONCE after
    both the `.dat` and `.meta` renames, before the ack (3 syncs per new
-   chunk, no put WAL). A crash before that fsync leaves a subset of the
+   chunk, no put WAL; a commit that creates its `<aa>/<bb>` bucket also
+   fsyncs each parent that gained a directory). A crash before that fsync leaves a subset of the
    renames: a `.dat` without `.meta` is rebuilt on read/scrub from the id
    (quarantined on mismatch); a `.meta` without `.dat` is inert (nothing
    treats a `.meta` alone as a copy: listing, counters, reads and

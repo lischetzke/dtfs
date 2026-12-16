@@ -577,7 +577,20 @@ impl ChunkStore {
 
         let chunk_dir = chunk_data_dir(&disk.mount_path, chunk_id);
 
-        fs::create_dir_all(&chunk_dir).await.map_err(DtfsError::Io)?;
+        // A new bucket's directory entries must be durable before the ack
+        // (the chunk-dir fsync below covers only entries inside `<bb>`):
+        // fsync each parent that gains a directory here. Puts whose ids share
+        // the first byte (`<aa>`) hold the same stripe, so no other put can
+        // find the bucket before its parents are synced.
+        if !fs::try_exists(&chunk_dir).await.map_err(DtfsError::Io)? {
+            let l1 = chunk_dir.parent().expect("chunk dir is <disk>/chunks/<aa>/<bb>");
+            let l1_new = !fs::try_exists(l1).await.map_err(DtfsError::Io)?;
+            fs::create_dir_all(&chunk_dir).await.map_err(DtfsError::Io)?;
+            fsync_dir(l1).await?;
+            if l1_new {
+                fsync_dir(l1.parent().expect("<aa> is under <disk>/chunks")).await?;
+            }
+        }
 
         // Bug K — fsync the tmp .dat *before* the rename. The streaming
         // put_chunk path in server.rs only flushed (not sync_all'd) so
@@ -3654,6 +3667,7 @@ mod tests {
         let (store, _tmp) = make_test_store().await;
         let payload = b"three-syncs-per-chunk";
         let (tmp_path, id) = write_streaming_tmp(&store, payload).await;
+        std::fs::create_dir_all(chunk_data_dir(_tmp.path(), &id)).unwrap();
         let before = SYNC_CALLS.with(|c| c.get());
         let (meta, _) = store
             .commit_chunk_from_tmp(&id, &tmp_path, &VolumeId::new("default".to_string()), DiskTier::Hot, payload.len() as u64, id.0)
@@ -3666,6 +3680,29 @@ mod tests {
         assert_eq!(store.get_chunk(&id).await.unwrap().as_ref(), payload);
         assert_eq!(store.chunk_count.load(Ordering::Relaxed), 1);
         assert!(!wal_dir(_tmp.path()).join(format!("{}.put.wal.json", id.as_hex())).exists());
+    }
+
+    /// A commit that creates its bucket also fsyncs each parent that gained
+    /// a directory: `chunks/` when `<aa>` is new, `<aa>` when `<bb>` is new
+    /// (an existing bucket costs nothing extra, see the 3-sync test).
+    #[tokio::test]
+    async fn commit_into_new_bucket_fsyncs_new_parent_dirs() {
+        let (store, tmp) = make_test_store().await;
+        for (payload, pre_create_l1, want) in [(&b"bucket-both-new"[..], false, 5), (&b"bucket-l2-new"[..], true, 4)] {
+            let (tmp_path, id) = write_streaming_tmp(&store, payload).await;
+            let l1 = chunk_data_dir(tmp.path(), &id).parent().unwrap().to_path_buf();
+            if pre_create_l1 {
+                std::fs::create_dir_all(&l1).unwrap();
+            }
+            assert!(!chunk_data_dir(tmp.path(), &id).exists());
+            let before = SYNC_CALLS.with(|c| c.get());
+            store
+                .commit_chunk_from_tmp(&id, &tmp_path, &VolumeId::new("default".to_string()), DiskTier::Hot, payload.len() as u64, id.0)
+                .await
+                .unwrap();
+            assert_eq!(SYNC_CALLS.with(|c| c.get()) - before, want, "syncs (l1 pre-created: {pre_create_l1})");
+            assert_eq!(store.get_chunk(&id).await.unwrap().as_ref(), payload);
+        }
     }
 
     /// Crash after the WAL delete was issued but before it was durable:
