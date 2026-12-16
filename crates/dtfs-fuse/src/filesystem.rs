@@ -289,6 +289,13 @@ fn fill_warn_due(last: &AtomicU64, now_secs: u64) -> bool {
         && last.compare_exchange(prev, now_secs, Ordering::Relaxed, Ordering::Relaxed).is_ok()
 }
 
+/// Readahead hit/join/miss metrics count a forward chunk transition only:
+/// concurrent kernel READs on one fh near a boundary (N, N+1, N) would
+/// otherwise count the flip back as another transition.
+fn forward_transition(last: Option<u32>, current: u32) -> bool {
+    last.map_or(true, |l| current > l)
+}
+
 /// Foreground-fetch Owner prelude: drop the chunk's still-queued prefetch
 /// (keyed under the first candidate, as `on_chunk_read` queues it) so it
 /// does not fetch the same bytes again. True if one was cancelled.
@@ -1770,9 +1777,10 @@ impl DtfsFilesystem {
             // a genuinely new chunk index for THIS fh, before touching any
             // cache. Gates the cache-hit notify dedup below and the
             // prefetch-window advance after chunk_data is resolved.
-            let (is_new_chunk_for_fh, fill_prev) = match self.open_files.get_mut(&fh) {
+            let (is_new_chunk_for_fh, fill_prev, ra_forward) = match self.open_files.get_mut(&fh) {
                 Some(mut of) => {
                     let is_new = should_notify(of.last_read_chunk, chunk_idx as u32);
+                    let ra_forward = forward_transition(of.last_read_chunk, chunk_idx as u32);
                     let viewer_transition = is_new && !report_scanner && !untracked;
                     let fill_prev = prev_chunk_to_fill(
                         viewer_transition,
@@ -1782,10 +1790,10 @@ impl DtfsFilesystem {
                     );
                     of.viewer_transition_seen |= viewer_transition;
                     of.last_read_chunk = Some(chunk_idx as u32);
-                    (is_new, fill_prev)
+                    (is_new, fill_prev, ra_forward)
                 }
                 // fh closed concurrently mid-read — be conservative.
-                None => (true, None),
+                None => (true, None, true),
             };
 
             // Try read-ahead in-memory cache first: any candidate's cache
@@ -1798,7 +1806,7 @@ impl DtfsFilesystem {
                     let m = crate::metrics::fm();
                     m.cache_hit_mem.inc();
                     m.cache_hit_mem_bytes.add(cached.len() as u64);
-                    if is_new_chunk_for_fh {
+                    if ra_forward {
                         m.ra_hits.inc();
                     }
                     chunk_data = Some(cached);
@@ -1871,7 +1879,7 @@ impl DtfsFilesystem {
                             "readahead prefetch join hit"
                         );
                         crate::metrics::fm().ra_join.inc();
-                        if is_new_chunk_for_fh {
+                        if ra_forward {
                             crate::metrics::fm().ra_joins.inc();
                         }
                         chunk_data = Some(joined);
@@ -1937,7 +1945,7 @@ impl DtfsFilesystem {
                 // fetch it exactly once, not N times over the (possibly
                 // 40 Mbps) link.
                 crate::metrics::fm().cache_miss.inc();
-                if is_new_chunk_for_fh {
+                if ra_forward {
                     crate::metrics::fm().ra_misses.inc();
                 }
                 let replicas = chunk.replicas_with_tiers();
@@ -9764,5 +9772,24 @@ mod fuse_1_owner_prefetch_cancel_tests {
         assert!(!cancel_owner_prefetch(&engine, &cands, "f0c1"), "already cancelled");
         assert!(!cancel_owner_prefetch(&engine, &[], "f0c2"), "no candidates: nothing");
         assert!(engine.is_pending("127.0.0.1:1", "f0c2"));
+    }
+}
+
+#[cfg(test)]
+mod fuse_2_forward_transition_tests {
+    use super::forward_transition;
+
+    #[test]
+    fn counts_first_read_and_forward_only() {
+        assert!(forward_transition(None, 0), "first read of a handle");
+        assert!(forward_transition(Some(3), 4), "forward");
+        assert!(forward_transition(Some(3), 9), "forward skip");
+    }
+
+    #[test]
+    fn back_flip_and_same_index_are_not_counted() {
+        assert!(!forward_transition(Some(4), 3), "N+1 then N (boundary race)");
+        assert!(!forward_transition(Some(3), 3), "same index");
+        assert!(!forward_transition(Some(u32::MAX), 0));
     }
 }
