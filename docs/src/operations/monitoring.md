@@ -258,6 +258,7 @@ sampled every 5 s.
 | `orphan_reap_runs` | C | `result` | Orphan reap runs |
 | `orphan_reap_candidates`, `orphan_reap_chunks`, `orphan_reap_freed_bytes` | C | | Reaper totals |
 | `orphan_reap_us` | H | | Reap run duration |
+| `orphan_reap_waiting_chunks`, `orphan_reap_waiting_bytes`, `orphan_reap_candidate_bytes` | G | | Last finished run (also a dry run): unreferenced chunks still inside the grace, their bytes, bytes of the reap candidates; unknown byte totals read 0. Leader only, 0 on a follower |
 | `monitor_node_transitions` | C | `to` | Node health transitions |
 | `sm_files`, `sm_nodes` | G | | State-machine sizes |
 | `sm_nodes_by_health` | G | `health` | Nodes per health state |

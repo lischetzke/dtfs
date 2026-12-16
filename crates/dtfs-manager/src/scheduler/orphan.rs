@@ -149,6 +149,7 @@ impl TaskScheduler {
             // reads as "all its chunks are orphans".
             if !self.is_leader() {
                 debug!("Bug BC-7: orphan_scrub tick skipped: not leader");
+                crate::mgr_metrics::clear_leader_gauges();
                 continue;
             }
             let Some(guard) = self.try_begin_orphan_run() else {
@@ -203,6 +204,12 @@ impl TaskScheduler {
             mm.orphan_candidates.add(rec.candidates as u64);
             mm.orphan_reaped.add(rec.reaped as u64);
             mm.orphan_freed_bytes.add(rec.bytes_freed.unwrap_or(0));
+        }
+        if rec.error.is_none() {
+            let [w, wb, cb] = orphan_gauge_values(&rec);
+            crate::mgr_metrics::leader_gauge("orphan_reap_waiting_chunks", &[]).set(w);
+            crate::mgr_metrics::leader_gauge("orphan_reap_waiting_bytes", &[]).set(wb);
+            crate::mgr_metrics::leader_gauge("orphan_reap_candidate_bytes", &[]).set(cb);
         }
         if let Some(e) = &rec.error {
             warn!(trigger, grace_secs, dry_run, reaped = rec.reaped, error = %e, "orphan reap did not complete");
@@ -1068,6 +1075,13 @@ fn sum_known(mut v: impl Iterator<Item = Option<u64>>) -> Option<u64> {
     v.try_fold(0u64, |acc, x| x.map(|x| acc.saturating_add(x)))
 }
 
+/// Gauge values `[waiting chunks, waiting bytes, candidate bytes]` of a run;
+/// bytes the record could not total (`None`, an unknown size) read as 0.
+fn orphan_gauge_values(rec: &OrphanRunRecord) -> [i64; 3] {
+    let i = |v: u64| i64::try_from(v).unwrap_or(i64::MAX);
+    [i(rec.waiting as u64), i(rec.waiting_bytes.unwrap_or(0)), i(rec.candidate_bytes.unwrap_or(0))]
+}
+
 /// One orphan reap, as shown by `GET /api/v1/scrub/orphans`.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct OrphanRunRecord {
@@ -1548,6 +1562,24 @@ mod sched_audit_orphan_tests {
         assert!(!orphan_still_waiting(live, old, now, g) && !orphan_reap_due(live, old, now, g));
         // Unknown mtime: not waiting.
         assert!(!orphan_still_waiting(gone, 0, now, g));
+    }
+
+    #[test]
+    fn orphan_gauge_values_follow_the_record() {
+        let rec = OrphanRunRecord { waiting: 3, waiting_bytes: Some(30), candidate_bytes: Some(7), ..Default::default() };
+        assert_eq!(orphan_gauge_values(&rec), [3, 30, 7]);
+        // Unknown byte totals read as 0, not as a stale or huge value.
+        let rec = OrphanRunRecord { waiting: 2, waiting_bytes: None, candidate_bytes: None, ..Default::default() };
+        assert_eq!(orphan_gauge_values(&rec), [2, 0, 0]);
+        assert_eq!(orphan_gauge_values(&OrphanRunRecord { waiting_bytes: Some(u64::MAX), ..Default::default() })[1], i64::MAX);
+    }
+
+    #[test]
+    fn orphan_gauges_zero_when_not_leader() {
+        let g = crate::mgr_metrics::leader_gauge("orphan_reap_waiting_chunks", &[]);
+        g.set(9);
+        crate::mgr_metrics::clear_leader_gauges();
+        assert_eq!(g.get(), 0);
     }
 
     #[test]
