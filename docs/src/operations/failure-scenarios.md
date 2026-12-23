@@ -124,9 +124,11 @@ See also: [Consensus (Raft)](../architecture/consensus.md),
 **That manager stops, the others keep serving.** Raft cannot continue
 without writing its log and snapshots, so the manager logs
 `Raft core stopped` with the I/O error and exits with status 1. With 2 of 3
-managers left the cluster elects a new leader and clients fail over as above;
-a metadata write in flight on the failed manager can return EIO once. With a
-single manager the metadata plane is down until the disk is fixed.
+managers left the cluster elects a new leader and clients fail over as above.
+A file that is being written through the failed manager usually ends with EIO:
+the outcome of the commit in flight is unknown and the client does not repeat
+it. Copy that file again. With a single manager the metadata plane is down
+until the disk is fixed.
 
 **The unit restarts in a loop.** `Restart=on-failure` starts the manager
 again every 5 s. While the disk is full each start ends with
@@ -341,7 +343,7 @@ See also: [FUSE Mount](../access/fuse-mount.md),
 | Disk dies (I/O error) | Immediate (per-read) | Failover per chunk | Excluded next allocation |
 | Disk dies (silent corruption) | Next scrub pass | Wrong bytes possible | OK |
 | Manager dies (1 of 3) | ~1 s (Raft election) | Sub-second pause | Sub-second pause |
-| Manager disk full (1 of 3) | Next Raft log or snapshot write | As a dead manager | As a dead manager |
+| Manager disk full (1 of 3) | Next Raft log or snapshot write | As a dead manager | EIO for files being written through it, else as a dead manager |
 | All managers die | Immediate | EIO until quorum returns | EIO until quorum returns |
 | Client loses connection | Per-syscall retry budget | Blocked, then retry | Blocked, then retry |
 
