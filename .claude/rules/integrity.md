@@ -96,7 +96,8 @@ text there.
    node still qualify when re-read after the verify (`other_copy_verified`).
    Everything else keeps it: counted per node as `kept_referenced`, one
    warn and one `orphan.kept_referenced` audit entry per node and sweep.
-   The anchor is not
+   At most `VERIFY_BYTES_PER_NODE` (64 GiB) are verified per swept node and
+   sweep, the rest stays a candidate for the next one. The anchor is not
    considered: a verified copy outside the anchor DC is enough to delete an
    unrecorded one inside it (no row is removed; anchor-lag copies it back).
    Not swept at all, in-state-missing check included (checked before and

@@ -540,6 +540,32 @@ async fn a_silent_survivor_is_asked_once() {
     assert_eq!(counts(&rec, 20), (2, 2, 3));
 }
 
+/// Every verify makes the survivor read and hash a whole chunk. One sweep asks
+/// for `VERIFY_BYTES_PER_NODE` (five 10-byte chunks in tests) and leaves the
+/// other leftovers to the next; what needs no verify is not held up.
+#[tokio::test]
+async fn a_sweep_verifies_a_bounded_amount_and_the_next_one_goes_on() {
+    let names: Vec<String> = (0..7).map(|i| format!("c{i}")).collect();
+    let hashes: Vec<&str> = names.iter().map(String::as_str).collect();
+    let rows: Vec<(&str, &[(u64, u32)])> = hashes.iter().map(|c| (*c, &[(30, 0)][..])).collect();
+    let (survivor, left) = (Machine::with("survivor", &hashes).await, Machine::with("left", &hashes).await);
+    left.put("gone", old(), 0);
+    let h = cluster(
+        vec![(20, node("left", &left.addr, Healthy, &[""])), (30, node("survivor", &survivor.addr, Healthy, &[""]))],
+        vec![file("/f", &rows)],
+    )
+    .await;
+    let rec = sweep(&h, false).await;
+    assert_eq!(survivor.verified.lock().len(), 5, "one sweep read more than its share from the survivor");
+    assert_eq!(counts(&rec, 20), (8, 6, 0), "reaped: five leftovers and the orphan");
+    assert_eq!(left.holds().len(), 2, "left to the next sweep");
+    assert!(audited(&h, "orphan.kept_referenced").is_empty(), "not verified yet is not \"no other copy\"");
+
+    let rec = sweep(&h, false).await;
+    assert_eq!((left.holds(), counts(&rec, 20)), (vec![], (2, 2, 0)));
+    assert_eq!(survivor.holds(), names);
+}
+
 /// A dry run judges by the rows alone, deletes nothing and logs no kept
 /// chunks; a chunk that will never be reaped is neither candidate nor waiting.
 #[tokio::test]

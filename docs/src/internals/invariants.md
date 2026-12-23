@@ -454,7 +454,8 @@ machine registered under another one (VPN) shares nothing visible with it, is
 Healthy until the monitor has judged it (the first sweep runs 30 s after
 process start) or never turns Down (Maintenance, Draining, Quarantined), and
 that machine's bytes would vouch for deleting themselves.
-`node_id_from_grpc_addr` took the
+`VERIFY_BYTES_PER_NODE` (64 GiB) bounds what one sweep has read from the other
+copies' disks. `node_id_from_grpc_addr` took the
 lowest id with the address, so commits to a replacement were recorded on the
 dead id; it now ranks not Down/Failed, then the newest heartbeat. Not covered:
 metadata older than the chunks (restored backup), where the hash is really

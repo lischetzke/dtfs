@@ -116,7 +116,7 @@ Chunks no file references accumulate after an unlink, an overwrite or an aborted
 1. List chunks on a data node (`ListChunks`). Left out are nodes that are Down or Failed, entries that share a disk with another entry, and addresses where the machine does not answer with the entry's hostname (`GetDiskStatus`).
 2. Re-read the node's view of the state machine after listing, so a chunk registered while the listing ran is not mistaken for an orphan.
 3. For chunks that no row records on this node, wait out the grace period (`orphan_grace_secs`, default 24 h, minimum 6 h: a lower value fails manager startup) measured on the `.dat` mtime of that disk. An unknown mtime defers the reap.
-4. A chunk that files still use is kept unless a recorded copy on another live node, which also answers with its own hostname, passes `VerifyChunk`.
+4. A chunk that files still use is kept unless a recorded copy on another live node, which also answers with its own hostname, passes `VerifyChunk` (at most 64 GiB per swept node and sweep, the rest in the next one).
 5. Delete the bytes; no row names them, so there is nothing to remove through Raft. The `DeleteChunk` carries `if_mtime_le_ms` set to the mtime from the listing, and the data node refuses the delete (`was_present = false`) if the `.dat` is newer by then, so a re-upload of the same content between listing and delete survives. A chunk recorded under a different disk of the same node is never reaped by a listing of this disk.
 
 See the [Orphan Cleanup Runbook](../operations/orphan-cleanup-runbook.md).

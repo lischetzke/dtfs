@@ -52,6 +52,11 @@ copies. Usual causes:
   see
   [A data node under a new hostname](../deployment/decommission-replace.md#a-data-node-under-a-new-hostname).
 
+A sweep has at most 64 GiB of other copies verified per swept node, since each
+one is read in full from the other node's disk. Leftovers beyond that stay
+candidates (`candidates` is then larger than `reaped`) and go in the next
+sweeps. To go on sooner, start a manual run (Option C) again.
+
 **A whole node** is not swept, and its `error` in the run record says why:
 
 | `error` | Meaning |

@@ -483,8 +483,7 @@ impl TaskScheduler {
             // the reported disk_id so only that disk's copy is touched.
             let mut unrecorded: Vec<(&String, &(u64, Option<u32>, Option<u64>))> =
                 on_disk.iter().filter(|(cid, _)| orphan_reap_candidate(&view, cid)).collect();
-            // Nodes that failed to answer during this node's sweep.
-            let mut no_answer = std::collections::HashSet::new();
+            let mut verifies = Verifies { no_answer: Default::default(), bytes_left: VERIFY_BYTES_PER_NODE };
             for batch in unrecorded.chunks_mut(REAP_LOOKUP_BATCH) {
                 let others = {
                     let sm = self.state_data.read().await;
@@ -528,8 +527,13 @@ impl TaskScheduler {
                         None => false,
                         Some([]) => true,
                         Some(_) if dry_run => false,
+                        Some(_) if verifies.bytes_left == 0 => {
+                            // Left to the next sweep: candidate, not reaped.
+                            node_stats.count_candidate(size);
+                            continue;
+                        }
                         Some(o) => {
-                            !self.other_copy_verified(*node_id, &grpc_addr, cid, o, &mut no_answer).await
+                            !self.other_copy_verified(*node_id, &grpc_addr, cid, size, o, &mut verifies).await
                         }
                     };
                     if keep {
@@ -668,8 +672,8 @@ impl TaskScheduler {
         Ok(addr)
     }
 
-    /// May the unrecorded copy of `cid` on `node_id` go because one of
-    /// `others` replaces it? True once VerifyChunk has hashed that copy
+    /// May the unrecorded copy of `cid` (`size` bytes) on `node_id` go because
+    /// one of `others` replaces it? True once VerifyChunk has hashed that copy
     /// on the node the row names (`answering_address`) and the state, read
     /// again afterwards, still counts it and still lets this node be swept.
     /// Everything unknown or failing is a no. A node that failed to answer is
@@ -681,15 +685,20 @@ impl TaskScheduler {
         node_id: u64,
         grpc_addr: &str,
         cid: &str,
+        size: Option<u64>,
         others: &[OtherCopy],
-        no_answer: &mut std::collections::HashSet<u64>,
+        verifies: &mut Verifies,
     ) -> bool {
         for o in others {
-            if no_answer.contains(&o.node_id) {
+            if verifies.no_answer.contains(&o.node_id) {
                 continue;
             }
             let valid = match self.answering_address(o.node_id).await {
-                Ok(addr) => self.verify_chunk(&addr, cid, Some(o.disk_id)).await,
+                Ok(addr) => {
+                    let read = size.unwrap_or(dtfs_common::config::MAX_CHUNK_SIZE_BYTES);
+                    verifies.bytes_left = verifies.bytes_left.saturating_sub(read);
+                    self.verify_chunk(&addr, cid, Some(o.disk_id)).await
+                }
                 Err(e) => Err(e),
             };
             match valid {
@@ -705,7 +714,7 @@ impl TaskScheduler {
                         node = o.node_id, chunk = %cid, error = %e,
                         "orphan reaper: other copy not verified, its node is not asked again this sweep"
                     );
-                    no_answer.insert(o.node_id);
+                    verifies.no_answer.insert(o.node_id);
                 }
             }
         }
@@ -1104,6 +1113,22 @@ impl NodeReapView {
 /// millions, and this bounds the lookup map.
 const REAP_LOOKUP_BATCH: usize = if cfg!(test) { 4 } else { 200_000 };
 
+/// Bytes the VerifyChunk calls of one swept node may read per sweep (about ten
+/// minutes of an HDD's sequential rate). VerifyChunk has no throttle of its
+/// own, and a renamed or restored node can have terabytes of leftovers whose
+/// other copies sit on one disk that also serves streams. The rest waits for
+/// the next sweep. The listing is a `HashMap`, its order differs per sweep, so
+/// chunks whose verify keeps failing cannot hold up the others for good.
+const VERIFY_BYTES_PER_NODE: u64 = if cfg!(test) { 50 } else { 64 << 30 };
+
+/// VerifyChunk bookkeeping of one swept node.
+struct Verifies {
+    /// Nodes that failed to answer.
+    no_answer: std::collections::HashSet<u64>,
+    /// What is left of `VERIFY_BYTES_PER_NODE`.
+    bytes_left: u64,
+}
+
 /// A recorded copy of a chunk on another node, and one file that records it
 /// (to find the row again without a pass over the file table).
 pub(crate) struct OtherCopy {
@@ -1316,7 +1341,8 @@ pub struct OrphanNodeStats {
     /// Chunks ListChunks reported.
     pub listed: usize,
     /// Reap candidates past grace: what the run deletes, or a dry run would
-    /// (it judges by the rows alone, without VerifyChunk).
+    /// (it judges by the rows alone, without VerifyChunk). Leftovers beyond
+    /// `VERIFY_BYTES_PER_NODE` are candidates the run leaves to the next one.
     pub candidates: usize,
     /// Bytes of the past-grace candidates; `None` when any size is unknown
     /// (older data node) or the listing failed.
