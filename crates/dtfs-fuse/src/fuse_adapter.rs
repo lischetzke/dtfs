@@ -257,8 +257,11 @@ pub struct DtfsFuse3Adapter {
 /// directory changes.
 struct DirSnapshots {
     next: AtomicU64,
-    map: DashMap<u64, Arc<Vec<crate::filesystem::DirEntry>>>,
+    map: DashMap<u64, Listing>,
 }
+
+/// When a listing was requested, and its entries.
+type Listing = (Instant, Arc<Vec<crate::filesystem::DirEntry>>);
 
 impl DirSnapshots {
     fn new() -> Self {
@@ -266,14 +269,14 @@ impl DirSnapshots {
         Self { next: AtomicU64::new(1), map: DashMap::new() }
     }
 
-    fn open(&self, entries: Vec<crate::filesystem::DirEntry>) -> u64 {
+    fn open(&self, since: Instant, entries: Vec<crate::filesystem::DirEntry>) -> u64 {
         let fh = self.next.fetch_add(1, Ordering::Relaxed);
-        self.map.insert(fh, Arc::new(dedup_entries(entries)));
+        self.map.insert(fh, (since, Arc::new(dedup_entries(entries))));
         fh
     }
 
-    fn get(&self, fh: u64) -> Option<Arc<Vec<crate::filesystem::DirEntry>>> {
-        self.map.get(&fh).map(|e| Arc::clone(e.value()))
+    fn get(&self, fh: u64) -> Option<Listing> {
+        self.map.get(&fh).map(|e| e.value().clone())
     }
 
     fn close(&self, fh: u64) {
@@ -428,16 +431,17 @@ impl DtfsFuse3Adapter {
         &self,
         fh: u64,
         path: &str,
-    ) -> FuseResult<Arc<Vec<crate::filesystem::DirEntry>>> {
+    ) -> FuseResult<Listing> {
         if let Some(s) = self.dirs.get(fh) {
             return Ok(s);
         }
+        let since = Instant::now();
         let entries = self
             .fs
             .readdir(path)
             .await
             .map_err(|e| cluster_err_to_errno(&e))?;
-        Ok(Arc::new(dedup_entries(entries)))
+        Ok((since, Arc::new(dedup_entries(entries))))
     }
 
     fn notify_for(&self, inode: u64) -> Arc<tokio::sync::Notify> {
@@ -515,8 +519,8 @@ impl DtfsFuse3Adapter {
         }
     }
 
-    /// Returns true when the kernel passed `O_APPEND` in the open-flag word.
-    /// Used to route every write to the current end-of-file (F-021).
+    /// Returns true when the kernel passed `O_APPEND` in the flag word of an
+    /// OPEN (tail pre-seed) or a WRITE (routes it to the end of file, F-021).
     fn has_append(flags: u32) -> bool {
         (flags as libc::c_int & libc::O_APPEND) != 0
     }
@@ -746,17 +750,22 @@ impl Filesystem for DtfsFuse3Adapter {
         offset: u64,
         data: &[u8],
         _write_flags: u32,
-        _flags: u32,
+        flags: u32,
     ) -> FuseResult<ReplyWrite> {
         debug!(
-            "fuse3:write ino={} fh={} offset={} len={}",
+            "fuse3:write ino={} fh={} offset={} len={} flags={:#x}",
             inode,
             fh,
             offset,
-            data.len()
+            data.len(),
+            flags
         );
+        // O_APPEND from the WRITE, not from the open: the kernel sends the
+        // fd's current flags (fcntl can change them; FUSE_CREATE fds included)
+        // and 0 for mmap write-back, which borrows any writable fd.
+        let append = Self::has_append(flags);
         timed(Op::Write, async {
-            match self.fs.write(fh, offset, data).await {
+            match self.fs.write_at(fh, offset, data, append).await {
                 Ok(written) => Ok(ReplyWrite { written }),
                 Err(e) => {
                     warn!(fh, error = %e, "fuse3 write failed");
@@ -1132,12 +1141,13 @@ impl Filesystem for DtfsFuse3Adapter {
                 // Snapshot the listing once per opendir; pages are served
                 // from it so a concurrent delete cannot shift cookies and
                 // skip an unrelated entry.
+                let since = Instant::now();
                 let entries = self
                     .fs
                     .readdir(&path)
                     .await
                     .map_err(|e| cluster_err_to_errno(&e))?;
-                Ok(ReplyOpen { fh: self.dirs.open(entries), flags })
+                Ok(ReplyOpen { fh: self.dirs.open(since, entries), flags })
             }
             Ok(_) => Err(Errno::from(libc::ENOTDIR)),
             // CO-4-16: ENOENT only on genuine NotFound; transient -> EIO.
@@ -1175,7 +1185,7 @@ impl Filesystem for DtfsFuse3Adapter {
         // CR-1-6 (FUSE-4/CO-4-16): a manager blip during a Plex library
         // scan must not read as "directory does not exist" — only a
         // genuine NotFound may map to ENOENT.
-        let entries = self.listing(fh, &path).await?;
+        let (_, entries) = self.listing(fh, &path).await?;
 
         // Cookie scheme — Bug F fix:
         //
@@ -1234,8 +1244,12 @@ impl Filesystem for DtfsFuse3Adapter {
         let path =self.inodes.path_for(inode)?;
         debug!("fuse3:readdirplus {} (ino={}, offset={})", path, inode, offset);
         // CR-1-6 (FUSE-4/CO-4-16): same rationale as readdir above.
-        let entries = self.listing(fh, &path).await?;
+        let (since, entries) = self.listing(fh, &path).await?;
 
+        // The kernel takes the attributes below as the file's current size, so
+        // a file this mount wrote since the listing must not get the listing's:
+        // an append at that offset overwrote acknowledged bytes.
+        let written = self.fs.written_since(since);
         let mut items: Vec<(FuseResult<DirectoryEntryPlus>, String)> = Vec::new();
 
         for (entry_offset, entry) in snapshot_page(&entries, offset) {
@@ -1246,10 +1260,14 @@ impl Filesystem for DtfsFuse3Adapter {
             };
             let child_ino = self.inodes.inode_for(&child_path);
             let kind = file_kind(entry.is_directory, entry.is_symlink);
+            let current = entry.is_directory || written.as_ref().is_some_and(|w| !w.contains(&child_path));
+            let size = if current { Some(entry.size) } else { self.fs.writer_eof(&child_path) };
             let attr = build_attr(
-                child_ino,
+                // nodeid 0 = "no attributes": the kernel ignores them and
+                // sends LOOKUP when it needs them (one RPC, this file only).
+                if size.is_some() { child_ino } else { 0 },
                 &DtfsAttr {
-                    size: entry.size,
+                    size: size.unwrap_or(0),
                     is_directory: entry.is_directory,
                     is_symlink: entry.is_symlink,
                     created_at: entry.created_at,
@@ -1272,11 +1290,12 @@ impl Filesystem for DtfsFuse3Adapter {
         // Each entry the kernel actually receives is a lookup reference;
         // count lazily as fuse3 pulls items so entries it never reads (page
         // full) are not counted (at most the one item pulled and dropped).
+        // Nor is an entry without attributes: the kernel looks it up itself.
         let inodes = &self.inodes;
         Ok(ReplyDirectoryPlus {
             entries: futures_util::stream::iter(items)
                 .map(move |(r, p)| {
-                    if let Ok(e) = &r {
+                    if let Some(e) = r.as_ref().ok().filter(|e| e.attr.ino != 0) {
                         inodes.add_ref_at(e.inode, &p);
                     }
                     r
@@ -2075,8 +2094,8 @@ mod forget_and_snapshot_tests {
     #[test]
     fn snapshot_pages_survive_a_concurrent_delete() {
         let snaps = DirSnapshots::new();
-        let fh = snaps.open(vec![de("a", false), de("b", false), de("c", false)]);
-        let snap = snaps.get(fh).unwrap();
+        let fh = snaps.open(Instant::now(), vec![de("a", false), de("b", false), de("c", false)]);
+        let (_, snap) = snaps.get(fh).unwrap();
         // First page ended after "a" (cookie 1); "a" is deleted meanwhile.
         let names: Vec<_> = snapshot_page(&snap, 1).map(|(_, e)| e.name.clone()).collect();
         assert_eq!(names, vec!["b", "c"], "b must not be skipped");
@@ -2092,8 +2111,8 @@ mod forget_and_snapshot_tests {
     #[test]
     fn snapshot_dedups_names_and_numbers_cookies_from_one() {
         let snaps = DirSnapshots::new();
-        let fh = snaps.open(vec![de("a", false), de("a", true), de("b", false)]);
-        let snap = snaps.get(fh).unwrap();
+        let fh = snaps.open(Instant::now(), vec![de("a", false), de("a", true), de("b", false)]);
+        let (_, snap) = snaps.get(fh).unwrap();
         let page: Vec<_> = snapshot_page(&snap, 0).map(|(c, e)| (c, e.name.clone())).collect();
         assert_eq!(page, vec![(1, "a".to_string()), (2, "b".to_string())]);
         assert_eq!(snapshot_page(&snap, 2).count(), 0);
@@ -2197,5 +2216,146 @@ mod nfs_export_tests {
         assert_eq!(entry_generation(2), g);
         assert_eq!(entry_generation(99), g);
         assert_eq!(entry_generation(FUSE_ROOT_ID), 0);
+    }
+}
+
+/// C1: sizes and write offsets while this mount writes a file. The client
+/// has no manager, so a readdirplus that needed an RPC could not answer.
+#[cfg(test)]
+mod local_writer_size_tests {
+    use super::*;
+    use crate::filesystem::{async_commit_fs_tests as t, DirEntry};
+
+    fn adapter() -> DtfsFuse3Adapter {
+        let a = DtfsFuse3Adapter::from_shared(Arc::new(t::fs(false)));
+        t::forbid_fetches(&a.fs);
+        a
+    }
+
+    /// `/f`'s readdirplus entry when the opendir listing says `listed` bytes.
+    async fn entry(a: &DtfsFuse3Adapter, listed: u64) -> DirectoryEntryPlus {
+        entry_since(a, Instant::now(), listed).await
+    }
+
+    /// `entry` from a listing requested at `since`.
+    async fn entry_since(a: &DtfsFuse3Adapter, since: Instant, listed: u64) -> DirectoryEntryPlus {
+        let fh = a.dirs.open(since, vec![DirEntry {
+            name: "f".to_string(),
+            size: listed,
+            is_directory: false,
+            is_symlink: false,
+            created_at: SystemTime::UNIX_EPOCH,
+            modified_at: SystemTime::UNIX_EPOCH,
+        }]);
+        let r = a.readdirplus(Request::default(), FUSE_ROOT_ID, fh, 0, 0).await.unwrap();
+        r.entries.collect::<Vec<_>>().await.remove(0).unwrap()
+    }
+
+    #[tokio::test]
+    async fn readdirplus_counts_bytes_still_buffered_or_in_flight() {
+        let a = adapter();
+        t::open_sized(&a.fs, "/f", OpenFlags::ReadWrite, Some(0));
+        t::buffer(&a.fs).write("/f", 0, &[7; 100]);
+        assert_eq!(entry(&a, 0).await.attr.size, 100, "buffered");
+        let segs = t::buffer(&a.fs).flush_all("/f");
+        let _g = t::buffer(&a.fs).begin_inflight("/f", &segs);
+        let e = entry(&a, 0).await;
+        assert_eq!((e.attr.size, e.attr.blocks), (100, 1), "in flight");
+        assert_eq!(e.attr.ino, e.inode, "attributes are for the listed inode");
+    }
+
+    /// The commit finished after opendir: the buffer is empty, the listing
+    /// still has the old size, only the writer's snapshot has the new one.
+    #[tokio::test]
+    async fn readdirplus_from_a_listing_older_than_a_finished_commit() {
+        let a = adapter();
+        t::open_sized(&a.fs, "/f", OpenFlags::ReadWrite, Some(100));
+        assert_eq!(entry(&a, 0).await.attr.size, 100);
+    }
+
+    #[tokio::test]
+    async fn readdirplus_never_reports_more_than_a_finished_truncate() {
+        let a = adapter();
+        t::open_sized(&a.fs, "/f", OpenFlags::WriteOnly, Some(10));
+        assert_eq!(entry(&a, 100).await.attr.size, 10);
+    }
+
+    /// The writer's snapshot is stale: the size is unknown here, so the entry
+    /// carries nodeid 0 (the kernel takes no attributes and sends LOOKUP) and
+    /// counts no lookup reference; the name itself stays listed.
+    #[tokio::test]
+    async fn readdirplus_withholds_attributes_of_a_stale_writer() {
+        let a = adapter();
+        t::open_sized(&a.fs, "/f", OpenFlags::ReadWrite, None);
+        let e = entry(&a, 50).await;
+        assert_eq!(e.attr.ino, 0, "a size was reported: {}", e.attr.size);
+        assert_eq!(e.inode, a.inodes.inode_for("/f"), "d_ino 0 would hide the name");
+        assert!(a.inodes.refs.is_empty(), "the kernel holds no reference on it");
+    }
+
+    /// The writer committed and closed between opendir and this page: no
+    /// handle and no buffer is left that knows the new size.
+    #[tokio::test]
+    async fn readdirplus_withholds_attributes_of_a_file_closed_after_the_listing() {
+        let a = adapter();
+        let before = Instant::now();
+        let fh = t::open_sized(&a.fs, "/f", OpenFlags::ReadWrite, Some(100));
+        a.fs.release(fh).await.unwrap();
+        assert_eq!(entry_since(&a, before, 0).await.attr.ino, 0, "stale size reported");
+        let e = entry(&a, 100).await;
+        assert_eq!((e.attr.size, e.attr.ino), (100, e.inode), "a listing taken after the close is current");
+        // A closed reader changes nothing.
+        let a = adapter();
+        let fh = t::open_sized(&a.fs, "/f", OpenFlags::ReadOnly, Some(7));
+        a.fs.release(fh).await.unwrap();
+        assert_eq!(entry_since(&a, before, 50).await.attr.size, 50);
+    }
+
+    /// A page served so late that closes since opendir may be forgotten.
+    #[tokio::test]
+    async fn readdirplus_withholds_attributes_from_an_outdated_listing() {
+        use crate::filesystem::RECENT_WRITES_KEEP as KEEP;
+        let a = adapter();
+        let e = entry_since(&a, Instant::now() - KEEP, 50).await;
+        assert_eq!(e.attr.ino, 0, "size {} from an outdated listing", e.attr.size);
+        let e = entry_since(&a, Instant::now() - (KEEP - Duration::from_secs(20)), 50).await;
+        assert_eq!((e.attr.size, e.attr.ino), (50, e.inode));
+    }
+
+    #[tokio::test]
+    async fn readdirplus_keeps_the_listing_without_a_local_writer() {
+        let a = adapter();
+        t::open_sized(&a.fs, "/f", OpenFlags::ReadOnly, Some(7));
+        t::open_sized(&a.fs, "/other", OpenFlags::ReadWrite, Some(9));
+        let e = entry(&a, 50).await;
+        assert_eq!((e.attr.size, e.attr.ino), (50, e.inode));
+        assert_eq!(a.inodes.refs.get(&e.inode).unwrap().0, 1, "the kernel holds one reference");
+    }
+
+    /// `/f` holds 100 bytes of 1; WRITE 10 bytes of 2 at offset 0 with
+    /// `flags`. Returns the size and the first byte afterwards.
+    async fn write_at_0(flags: libc::c_int) -> (Option<u64>, u8) {
+        let a = adapter();
+        let fh = t::open_sized(&a.fs, "/f", OpenFlags::ReadWrite, Some(0));
+        t::buffer(&a.fs).write("/f", 0, &[1; 100]);
+        a.write(Request::default(), 2, fh, 0, &[2; 10], 0, flags as u32).await.unwrap();
+        let mut first = [0; 1];
+        t::buffer(&a.fs).overlay("/f", 0, &mut first);
+        (t::buffer(&a.fs).visible_size("/f"), first[0])
+    }
+
+    /// The kernel computed offset 0 from a stale size. The handle is as
+    /// create() leaves it: nothing on it says O_APPEND, the WRITE does.
+    #[tokio::test]
+    async fn append_write_goes_to_the_end_whatever_its_offset() {
+        assert_eq!(write_at_0(libc::O_WRONLY | libc::O_APPEND).await, (Some(110), 1), "acknowledged bytes overwritten");
+    }
+
+    /// Not an append: an ordinary fd, and mmap write-back, which carries flags
+    /// 0 even when the fd it borrows was opened with O_APPEND.
+    #[tokio::test]
+    async fn other_writes_keep_the_offset_they_are_given() {
+        assert_eq!(write_at_0(libc::O_RDWR).await, (Some(100), 2));
+        assert_eq!(write_at_0(0).await, (Some(100), 2));
     }
 }

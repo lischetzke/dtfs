@@ -1007,6 +1007,22 @@ inodes for one path; it mints under the DashMap entry lock.
 - `O_APPEND` tail seed only on writable opens; `readdirplus` add_ref restores a forgotten mapping; `setattr` truncate errors use `open_err_to_errno`.
 - Dead code: `prefetch_next_files` is parsed but ignored (`folder-sequential` == file-sequential); `InodeLocks.flock_owners` removed.
 
+**`ls -l` during an append overwrote acknowledged bytes (2026-12-23, since
+v0.1.6):** `readdirplus` reported the size of the opendir listing, i.e. the
+manager's, 0 for a new file whose bytes were still in the write buffer. The
+kernel took it as i_size and sent the next append or SEEK_END write at that
+offset. `write()` moves an append to the real EOF, but it asked the handle,
+and `create()` stored `append: false` (13 of 300 records survived on a real
+mount beside a tight `ls -l` loop). Remembering the flag from CREATE would
+have been wrong too: `fcntl(F_SETFL)` changes it, and mmap write-back comes
+through any writable fd with explicit offsets. The WRITE's own flags are
+used now. Reporting the open writer's EOF in `readdirplus` was not enough
+for a large directory: a writer that committed and closed between opendir
+and its page left neither handle nor buffer, and 187 of 600
+open/SEEK_END/write/close records were lost beside a listing of 1500 files.
+Hence `recent_writes` and the nodeid-0 entries. `lookup` had the same
+window when a commit retired during its fetch.
+
 ## Archive
 
 Paragraphs removed from the agent contract and `.claude/rules/` on

@@ -56,6 +56,20 @@ Narrative and bug history: `docs/src/internals/invariants.md` § A.8
 - `opendir` snapshots the listing (fh -> `Arc<Vec<DirEntry>>`, dropped at
   `releasedir`); readdir/readdirplus serve pages from it, cookie = position
   (`dir_entry_cookie`). Do not re-list per page.
+- A size given to the kernel (readdirplus, lookup, getattr) becomes its
+  i_size, and the next append or SEEK_END write lands there: never report
+  less than write() accepted. While a writable handle of the path has a
+  current snapshot it is `writer_eof` (buffer + in flight FIRST, then the
+  handles' snapshots, max: order of `eof_after`), whatever the listing,
+  cache or manager says; `visible_size` alone misses a commit that has
+  retired. Otherwise lookup takes max(buffered end read BEFORE the
+  cache/fetch, manager size), and readdirplus, which must not send an RPC
+  per entry, keeps the listing's size, except for a file written since the
+  listing was requested (`written_since`: a writable handle, or a writer
+  closed, a truncate or a rename onto the path in `recent_writes`) and for
+  every file of a listing older than `RECENT_WRITES_KEEP` (60 s): those get
+  no attributes (`attr.ino` = nodeid 0, no `add_ref`; `inode` = d_ino
+  stays), so the kernel sends LOOKUP when it needs them.
 
 ## Writes
 
@@ -67,6 +81,10 @@ Narrative and bug history: `docs/src/internals/invariants.md` § A.8
   `open_err_to_errno` maps `LeaseBusy` to EBUSY for open/create/setattr.
 - `fallocate`: mode 0 only grows (`max(current, offset+len)`, else no-op);
   KEEP_SIZE no-op; any other mode bit EOPNOTSUPP (`fallocate_target_size`).
+- `O_APPEND` is read from each FUSE_WRITE's `flags` (the fd's current
+  f_flags; 0 for mmap write-back, which borrows any writable fd), never
+  remembered from OPEN/CREATE: such a write goes to the write-side EOF,
+  every other one to the offset it carries.
 - `write()` seeds every chunk it must preserve: chunks in the write range,
   the partial tail chunk when writing past EOF (`hole_tail_chunk`), and a
   hole chunk below EOF gets a zero seed (`read_seed_bytes`). "No chunk at

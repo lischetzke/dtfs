@@ -859,9 +859,6 @@ fn merge_allowed(may_merge: bool, fh_path: Option<&str>, path: &str) -> bool {
 struct OpenFile {
     path: String,
     flags: OpenFlags,
-    /// `O_APPEND` semantics — every write goes to the *current* end of file,
-    /// regardless of the offset the kernel hands us. (F-021)
-    append: bool,
     /// Cached locations (refreshed on open). `Arc` so read()/write() share
     /// the snapshot instead of cloning the chunk list per kernel call.
     locations: Option<Arc<FileLocations>>,
@@ -938,6 +935,10 @@ struct OpenFile {
 /// Default metadata cache TTL: 5 seconds.
 const DEFAULT_METADATA_TTL: Duration = Duration::from_secs(5);
 
+/// How long `recent_writes` keeps a path; an older directory listing is not
+/// trusted for any file's size.
+pub(crate) const RECENT_WRITES_KEEP: Duration = Duration::from_secs(60);
+
 /// `write.async_commit`: max paths the age timer commits per tick.
 const AGED_COMMITS_PER_TICK: usize = 8;
 
@@ -968,6 +969,10 @@ pub struct DtfsFilesystem {
     metadata_ttl: Duration,
     /// Open file handles: fh -> OpenFile.
     open_files: DashMap<u64, OpenFile>,
+    /// path -> when this mount last closed a writer of it, truncated it or
+    /// renamed another file onto it (`written_since`); swept after
+    /// `RECENT_WRITES_KEEP`.
+    recent_writes: DashMap<String, Instant>,
     /// Next file handle counter.
     next_fh: AtomicU64,
     /// Read-ahead engine for prefetching.
@@ -1125,6 +1130,7 @@ impl DtfsFilesystem {
             metadata_cache_order: std::sync::Mutex::new(std::collections::VecDeque::new()),
             metadata_ttl: DEFAULT_METADATA_TTL,
             open_files: DashMap::new(),
+            recent_writes: DashMap::new(),
             next_fh: AtomicU64::new(1),
             readahead,
             write_buffer,
@@ -1217,17 +1223,17 @@ impl DtfsFilesystem {
             });
         }
 
+        // F-029: a local writer's end of file wins over the manager's (which
+        // misses buffered bytes, and predates a commit or truncate the fetch
+        // overlapped). With only stale writers: the buffered end read BEFORE
+        // the cache/fetch, so a commit retiring meanwhile is in one of them.
+        let buffered = self.write_eof(path);
+        let size = |manager: u64| self.writer_eof(path).unwrap_or(manager.max(buffered.unwrap_or(0)));
+
         // Try the metadata cache first.
         if let Some(cached) = self.get_cached_metadata(path) {
             let mut attr = file_attr_from_locations(&cached);
-            // F-029: if writes are still buffered locally, the cluster-side
-            // size is stale — fold in the buffered logical size so `stat`
-            // reports what the user can actually `read()`.
-            if let Some(buffered_eof) = self.write_buffer.visible_size(path) {
-                if buffered_eof > attr.size {
-                    attr.size = buffered_eof;
-                }
-            }
+            attr.size = size(attr.size);
             return Ok(attr);
         }
 
@@ -1235,11 +1241,7 @@ impl DtfsFilesystem {
         let fetch = self.commit_tracker.begin_fetch(path);
         let locations = self.fetch_file_attrs(path).await?;
         let mut attr = file_attr_from_locations(&locations);
-        if let Some(buffered_eof) = self.write_buffer.visible_size(path) {
-            if buffered_eof > attr.size {
-                attr.size = buffered_eof;
-            }
-        }
+        attr.size = size(attr.size);
         if let Some(l) = gated_snapshot(Arc::new(locations), fetch.may_install()) {
             self.cache_metadata(path, l);
         }
@@ -1306,9 +1308,9 @@ impl DtfsFilesystem {
         }
     }
 
-    /// Open a file and return a file handle; the caller signals `O_APPEND`. Used by the
-    /// fuse3 adapter when the kernel passes the open-flag bitmask, so every
-    /// subsequent write lands at the current end-of-file (F-021).
+    /// Open a file and return a file handle; `append` = opened with `O_APPEND`:
+    /// pre-seeds the tail chunk the first write will extend. Where a write
+    /// lands is decided per WRITE (`write_at`).
     #[instrument(skip(self), fields(path = %path, ?flags))]
     pub async fn open_with_append(
         &self,
@@ -1461,7 +1463,6 @@ impl DtfsFilesystem {
             OpenFile {
                 path: path.to_string(),
                 flags,
-                append,
                 locations: Some(locations.clone()),
                 chunk_size,
                 lease_id,
@@ -2160,8 +2161,10 @@ impl DtfsFilesystem {
     ///
     /// Data is accumulated in the write buffer. Complete chunks are flushed
     /// to data nodes automatically. Returns the number of bytes written.
+    /// `append` = this WRITE carries `O_APPEND`: it goes to the current end
+    /// of file, whatever `offset` the kernel derived from its cached size.
     #[instrument(skip(self, data), fields(fh, offset, len = data.len()))]
-    pub async fn write(self: &Arc<Self>, fh: u64, offset: u64, data: &[u8]) -> Result<u32> {
+    pub async fn write_at(self: &Arc<Self>, fh: u64, offset: u64, data: &[u8], append: bool) -> Result<u32> {
         let (path, guard) = self.fh_path_guard(fh).await;
         // A chunk of a background batch must not be re-seeded from the
         // pre-commit snapshot or later clobbered by its restore: wait for
@@ -2169,14 +2172,19 @@ impl DtfsFilesystem {
         if let Some(p) = path.as_deref() {
             self.wait_bg(|| !self.write_hits_bg_upload(p, offset, data.len())).await;
         }
-        let res = self.write_inner(fh, offset, data).await;
+        let res = self.write_inner(fh, offset, data, append).await;
         if let Some(p) = path {
             self.drop_path_guard(&p, guard);
         }
         res
     }
 
-    async fn write_inner(self: &Arc<Self>, fh: u64, offset: u64, data: &[u8]) -> Result<u32> {
+    #[cfg(test)]
+    pub async fn write(self: &Arc<Self>, fh: u64, offset: u64, data: &[u8]) -> Result<u32> {
+        self.write_at(fh, offset, data, false).await
+    }
+
+    async fn write_inner(self: &Arc<Self>, fh: u64, offset: u64, data: &[u8], append: bool) -> Result<u32> {
         let file = self
             .open_files
             .get(&fh)
@@ -2187,11 +2195,6 @@ impl DtfsFilesystem {
         }
 
         let path = file.path.clone();
-        let append = file.append;
-        // For O_APPEND we ignore the kernel-supplied offset and target the
-        // *current* end of file. Use the cached file size; the buffer may
-        // already have unflushed data, in which case the buffer reports a
-        // larger logical end than `locations.total_size`. (F-021)
         let chunk_size = file.chunk_size;
         drop(file); // Release the lock before writing.
         #[cfg(test)]
@@ -2220,14 +2223,11 @@ impl DtfsFilesystem {
 
         // Read-modify-write for partial-chunk writes (F-021).
         //
-        // The kernel masks O_APPEND in the open-flag word it passes to FUSE
-        // and instead issues write() at offset=current_eof. So even if the
-        // application opened with O_APPEND, we only see a write at offset N.
-        // For our chunked storage, if the existing chunk at that offset has
-        // earlier bytes that we don't have in the local write buffer, the
-        // subsequent flush would emit a partial chunk segment and the data
-        // node would *replace* the whole chunk — silently dropping the
-        // earlier content (bash `echo line1 > f; echo line2 >> f`).
+        // If the existing chunk at the write's offset has earlier bytes that
+        // we don't have in the local write buffer, the subsequent flush would
+        // emit a partial chunk segment and the data node would *replace* the
+        // whole chunk — silently dropping the earlier content (bash
+        // `echo line1 > f; echo line2 >> f`).
         //
         // To prevent that, seed the buffer with the existing chunk content
         // for EVERY chunk this write touches (including index 0 — CR-1-2
@@ -2882,6 +2882,37 @@ impl DtfsFilesystem {
         Ok((buffered.unwrap_or(0).max(loc.total_size), loc))
     }
 
+    /// The size to give the kernel for a file this mount is writing: the
+    /// buffer first, then the writable handles' current snapshots, max (order
+    /// as in `eof_after`). No RPC. `None` without a writable handle, or when
+    /// their snapshots are stale.
+    pub fn writer_eof(&self, path: &str) -> Option<u64> {
+        let buffered = self.write_eof(path);
+        self.open_files
+            .iter()
+            .filter(|e| e.value().path == path && e.value().flags.is_writable())
+            .filter_map(|e| e.value().locations.as_ref().map(|l| l.total_size))
+            .max()
+            .map(|s| s.max(buffered.unwrap_or(0)))
+    }
+
+    /// Paths whose size in a directory listing requested at `since` may be
+    /// older than what this mount wrote: a writable handle is open, or the
+    /// path changed since (`recent_writes`). `None` = every path, the listing
+    /// is older than what `recent_writes` keeps.
+    pub fn written_since(&self, since: Instant) -> Option<std::collections::HashSet<String>> {
+        // Handles first: release() records the path before it drops the handle.
+        let mut paths: std::collections::HashSet<String> = self
+            .open_files
+            .iter()
+            .filter(|e| e.value().flags.is_writable())
+            .map(|e| e.value().path.clone())
+            .collect();
+        paths.extend(self.recent_writes.iter().filter(|e| *e.value() >= since).map(|e| e.key().clone()));
+        // Age last: no sweep up to here dropped a path changed after `since`.
+        (since.elapsed() < RECENT_WRITES_KEEP).then_some(paths)
+    }
+
     /// Per-path serialisation of write(), flush, fsync, release, truncate,
     /// unlink, rename and the async timer, in BOTH modes: the kernel sends
     /// FLUSH without the inode lock, so another fd's close commit otherwise
@@ -3295,6 +3326,11 @@ impl DtfsFilesystem {
             }
         });
 
+        // Before the handle goes, so `written_since` sees one of the two
+        // (only a writable fh holds a guard).
+        if let Some(p) = guard_path.as_ref().filter(|_| guard.is_some()) {
+            self.recent_writes.insert(p.clone(), Instant::now());
+        }
         if let Some((_, file)) = self.open_files.remove(&fh) {
             // P0-1: release the write lease (if held). Best-effort: a
             // network error here is logged, not propagated, since the lease
@@ -3487,7 +3523,6 @@ impl DtfsFilesystem {
             OpenFile {
                 path: path.to_string(),
                 flags: OpenFlags::ReadWrite,
-                append: false,
                 locations: Some(Arc::new(snapshot)),
                 chunk_size: response.chunk_size,
                 lease_id: Some(lease_resp.lease_id),
@@ -3701,6 +3736,7 @@ impl DtfsFilesystem {
         let guard = self.path_guard(path).await;
         self.wait_bg_uploads(path).await;
         let res = self.truncate_inner(path, new_size, writer || temp_fh.is_some()).await;
+        self.recent_writes.insert(path.to_string(), Instant::now());
         self.drop_path_guard(path, guard);
         if let Some(fh) = temp_fh {
             let rel = self.release(fh).await;
@@ -3817,6 +3853,8 @@ impl DtfsFilesystem {
         self.detach_handles(to);
         // Move unflushed bytes with the file (a.part -> a keeps its data).
         self.write_buffer.rename(from, to);
+        // An older listing has the replaced file's size under `to`.
+        self.recent_writes.insert(to.to_string(), Instant::now());
         // Re-key open files at or below the old path.
         for mut entry in self.open_files.iter_mut() {
             if let Some(np) = rekey_path(&entry.value().path, from, to) {
@@ -4040,6 +4078,7 @@ impl DtfsFilesystem {
     /// called periodically from `main.rs` on the `metadata_ttl` cadence.
     pub fn sweep_expired_metadata_cache(&self) {
         sweep_expired_metadata_cache_entries(&self.metadata_cache, self.metadata_ttl);
+        self.recent_writes.retain(|_, at| at.elapsed() < RECENT_WRITES_KEEP);
         self.sample_gauges();
     }
 
@@ -7496,7 +7535,6 @@ mod untracked_read_process_tests {
             OpenFile {
                 path: "/f".to_string(),
                 flags: OpenFlags::ReadOnly,
-                append: false,
                 locations: None,
                 chunk_size: 4 << 20,
                 lease_id: None,
@@ -7568,12 +7606,12 @@ mod untracked_read_process_tests {
 /// upload attempt fails fast ("no managers configured"), so an `Err` proves
 /// an upload was attempted and `Ok` with the bytes still buffered proves none was.
 #[cfg(test)]
-mod async_commit_fs_tests {
+pub(crate) mod async_commit_fs_tests {
     use super::*;
 
     const AGE: Duration = Duration::from_secs(30);
 
-    fn fs(async_on: bool) -> DtfsFilesystem {
+    pub(crate) fn fs(async_on: bool) -> DtfsFilesystem {
         let mut cfg: FuseConfig =
             toml::from_str(include_str!("../../../deploy/examples/fuse.toml")).unwrap();
         cfg.write.async_commit = async_on;
@@ -7587,7 +7625,6 @@ mod async_commit_fs_tests {
             OpenFile {
                 path: path.to_string(),
                 flags,
-                append: false,
                 locations: None,
                 chunk_size: fs.write_buffer.chunk_size() as u64,
                 lease_id: None,
@@ -7606,6 +7643,27 @@ mod async_commit_fs_tests {
             },
         );
         fh
+    }
+
+    /// `open` with a chunkless snapshot of `size` bytes (`None` = stale).
+    pub(crate) fn open_sized(fs: &DtfsFilesystem, path: &str, flags: OpenFlags, size: Option<u64>) -> u64 {
+        let fh = open(fs, path, flags);
+        set_snapshot(fs, fh, size);
+        fh
+    }
+
+    pub(crate) fn set_snapshot(fs: &DtfsFilesystem, fh: u64, size: Option<u64>) {
+        let cs = fs.write_buffer.chunk_size() as u64;
+        fs.open_files.get_mut(&fh).unwrap().locations = size.map(|s| Arc::new(holes("", s, cs)));
+    }
+
+    pub(crate) fn buffer(fs: &DtfsFilesystem) -> &WriteBuffer {
+        &fs.write_buffer
+    }
+
+    /// Any locations fetch from now on fails the test.
+    pub(crate) fn forbid_fetches(fs: &DtfsFilesystem) {
+        *fs.locations_fetch_hook.lock().unwrap() = Some(Box::new(|p| panic!("RPC for {p}")));
     }
 
     fn set_lease(fs: &DtfsFilesystem, fh: u64, owner: &str, id: &str) {
@@ -9196,14 +9254,10 @@ mod async_commit_fs_tests {
             let cs = fs.write_buffer.chunk_size() as u64;
             for append in [false, true] {
                 let fh = open(&fs, "/f", OpenFlags::ReadWrite);
-                {
-                    let mut f = fs.open_files.get_mut(&fh).unwrap();
-                    f.append = append;
-                    f.locations = Some(Arc::new(holes("/f", 0, cs)));
-                }
+                set_snapshot(&fs, fh, Some(0));
                 *fs.write_race_hook.lock().unwrap() = Some(retiring_batch(&fs, cs));
                 if append {
-                    assert_eq!(fs.write(fh, 0, &[5; 10]).await.unwrap(), 10);
+                    assert_eq!(fs.write_at(fh, 0, &[5; 10], true).await.unwrap(), 10);
                     assert!(!fs.write_buffer.has_chunk("/f", 0), "async={async_on}: O_APPEND landed over the batch");
                     assert!(fs.write_buffer.has_chunk("/f", 4), "async={async_on}: append not at the batch end");
                 } else {
@@ -9560,6 +9614,59 @@ mod async_commit_fs_tests {
         assert_eq!(fs.attr_only_fetches.load(Ordering::Relaxed), 2, "logical_size");
         fs.fetch_file_locations("/f").await.unwrap();
         assert_eq!(fs.attr_only_fetches.load(Ordering::Relaxed), 2, "full fetch keeps chunks");
+    }
+
+    /// A commit that retires while lookup() fetches: the reply predates it
+    /// and its bytes left the overlay, so only the buffer end read before the
+    /// fetch (stale handle) or the handle's merged snapshot still has them.
+    #[tokio::test]
+    async fn lookup_counts_a_commit_that_retires_during_its_fetch() {
+        for stale in [false, true] {
+            let fs = Arc::new(fs(true));
+            let cs = fs.write_buffer.chunk_size() as u64;
+            let fh = open_sized(&fs, "/f", OpenFlags::ReadWrite, Some(0));
+            let retire = std::sync::Mutex::new(Some(retiring_batch(&fs, cs)));
+            let f2 = fs.clone();
+            *fs.locations_fetch_hook.lock().unwrap() = Some(Box::new(move |_| {
+                retire.lock().unwrap().take().unwrap()(&f2);
+                if stale {
+                    set_snapshot(&f2, fh, None);
+                }
+                holes("/f", 0, cs)
+            }));
+            assert_eq!(fs.lookup("/f").await.unwrap().size, 4 * cs, "stale handle={stale}");
+        }
+    }
+
+    /// A writer's own end of file wins over an older manager size, from the
+    /// cache or a fetch that a truncate overlapped; without a writer (none, or
+    /// a reader with another snapshot) the manager's size stands.
+    #[tokio::test]
+    async fn lookup_reports_the_writers_size_after_a_shrink() {
+        let fs = fs(false);
+        *fs.locations_fetch_hook.lock().unwrap() = Some(Box::new(|_| holes("/f", 100, 4)));
+        let w = open_sized(&fs, "/f", OpenFlags::ReadWrite, Some(10));
+        assert_eq!(fs.lookup("/f").await.unwrap().size, 10, "fetched");
+        assert_eq!(fs.lookup("/f").await.unwrap().size, 10, "cached");
+        assert_eq!(fs.attr_only_fetches.load(Ordering::Relaxed), 1, "second one was cached");
+        fs.write_buffer.write("/f", 10, &[1; 5]);
+        assert_eq!(fs.lookup("/f").await.unwrap().size, 15, "buffered bytes on top");
+        fs.write_buffer.remove("/f");
+        fs.open_files.remove(&w);
+        open_sized(&fs, "/f", OpenFlags::ReadOnly, Some(7));
+        assert_eq!(fs.lookup("/f").await.unwrap().size, 100, "a reader's snapshot is no writer's EOF");
+    }
+
+    /// Only paths kept long enough for a trusted listing to ask for them.
+    #[test]
+    fn sweep_drops_recent_writes_no_trusted_listing_can_need() {
+        let fs = fs(false);
+        let now = Instant::now();
+        fs.recent_writes.insert("/new".to_string(), now);
+        fs.recent_writes.insert("/old".to_string(), now - RECENT_WRITES_KEEP);
+        fs.sweep_expired_metadata_cache();
+        let kept: Vec<_> = fs.recent_writes.iter().map(|e| e.key().clone()).collect();
+        assert_eq!(kept, ["/new"]);
     }
 
     #[test]
