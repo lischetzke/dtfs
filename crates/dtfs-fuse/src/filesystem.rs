@@ -1225,7 +1225,7 @@ impl DtfsFilesystem {
 
         // F-029: a local writer's end of file wins over the manager's (which
         // misses buffered bytes, and predates a commit or truncate the fetch
-        // overlapped). With only stale writers: the buffered end read BEFORE
+        // overlapped). Without one it can trust: the buffered end read BEFORE
         // the cache/fetch, so a commit retiring meanwhile is in one of them.
         let buffered = self.write_eof(path);
         let size = |manager: u64| self.writer_eof(path).unwrap_or(manager.max(buffered.unwrap_or(0)));
@@ -2885,12 +2885,15 @@ impl DtfsFilesystem {
     /// The size to give the kernel for a file this mount is writing: the
     /// buffer first, then the writable handles' current snapshots, max (order
     /// as in `eof_after`). No RPC. `None` without a writable handle, or when
-    /// their snapshots are stale.
+    /// their snapshots are stale or their leases ran out (idle writer: another
+    /// client may have written since).
     pub fn writer_eof(&self, path: &str) -> Option<u64> {
         let buffered = self.write_eof(path);
+        let now = Instant::now();
         self.open_files
             .iter()
             .filter(|e| e.value().path == path && e.value().flags.is_writable())
+            .filter(|e| e.value().lease_deadline.is_none_or(|d| now < d))
             .filter_map(|e| e.value().locations.as_ref().map(|l| l.total_size))
             .max()
             .map(|s| s.max(buffered.unwrap_or(0)))
@@ -3666,6 +3669,7 @@ impl DtfsFilesystem {
         self.client
             .set_file_size(&path, new_size)
             .await
+            .inspect_err(|e| self.stale_if_maybe_applied(&path, e))
             .with_context(|| format!("set_size {new_size} failed for {path}"))?;
         self.metadata_cache.remove(&path);
         self.apply_size_change(&path, new_size, commit.exclusive());
@@ -3783,6 +3787,7 @@ impl DtfsFilesystem {
             self.client
                 .set_file_size(path, new_size)
                 .await
+                .inspect_err(|e| self.stale_if_maybe_applied(path, e))
                 .with_context(|| format!("truncate failed for {path}"))?;
         }
         // CO-1-8 (b): clear buffered writes AT OR ABOVE the new EOF but keep
@@ -4677,14 +4682,9 @@ impl DtfsFilesystem {
             }
             r => r,
         };
-        if let Err(e) = &res {
-            // #134 review: maybe applied; our snapshot may lack our own chunk
-            // ids, and a re-acquire would then refuse forever (EIO).
-            if commit_outcome_unknown(e) {
-                warn!(path, error = %format!("{e:#}"), "commit outcome unknown; marking handle locations stale");
-                self.invalidate_handle_locations(path);
-            }
-        }
+        // #134 review: our snapshot may lack our own chunk ids, and a
+        // re-acquire would then refuse forever (EIO).
+        let res = res.inspect_err(|e| self.stale_if_maybe_applied(path, e));
         res.with_context(|| format!("commit_chunk_locations failed for {path}"))?;
 
         // A lease-less commit is union-merged by the manager, so the local
@@ -4786,6 +4786,17 @@ impl DtfsFilesystem {
     fn invalidate_fh_locations(&self, fh: u64) {
         if let Some(mut f) = self.open_files.get_mut(&fh) {
             f.locations = None;
+        }
+    }
+
+    /// A commit or SetFileSize of `path` failed with `e`: if the manager may
+    /// have applied it, neither the handles' snapshots nor the cached
+    /// metadata can be trusted.
+    fn stale_if_maybe_applied(&self, path: &str, e: &anyhow::Error) {
+        if commit_outcome_unknown(e) {
+            warn!(path, error = %format!("{e:#}"), "outcome unknown; marking handle locations stale");
+            self.metadata_cache.remove(path);
+            self.invalidate_handle_locations(path);
         }
     }
 
@@ -5472,11 +5483,12 @@ fn is_lease_conflict(e: &anyhow::Error) -> bool {
     format!("{e:#}").contains("commit_chunk_locations rejected: write lease no longer held")
 }
 
-/// #134 review: a commit error after which the manager may still have
-/// applied the commit (timeout, transport, unknown), as opposed to a
+/// #134 review: a commit or SetFileSize error after which the manager may
+/// still have applied it (timeout, transport, unknown), as opposed to a
 /// definite refusal (rejected response, Raft apply error, auth).
 fn commit_outcome_unknown(e: &anyhow::Error) -> bool {
-    if format!("{e:#}").contains("commit_chunk_locations rejected") {
+    let msg = format!("{e:#}");
+    if msg.contains("commit_chunk_locations rejected") || msg.contains("SetFileSize failed: ") {
         return false;
     }
     match e.chain().find_map(|c| c.downcast_ref::<tonic::Status>()) {
@@ -9655,6 +9667,47 @@ pub(crate) mod async_commit_fs_tests {
         fs.open_files.remove(&w);
         open_sized(&fs, "/f", OpenFlags::ReadOnly, Some(7));
         assert_eq!(fs.lookup("/f").await.unwrap().size, 100, "a reader's snapshot is no writer's EOF");
+    }
+
+    /// Another client can take the file once an idle writer's lease ran out.
+    #[tokio::test]
+    async fn a_writer_without_a_lease_does_not_hide_the_managers_size() {
+        let fs = fs(false);
+        let w = open_sized(&fs, "/f", OpenFlags::ReadWrite, Some(100));
+        *fs.locations_fetch_hook.lock().unwrap() = Some(Box::new(|_| holes("/f", 200, 4)));
+        let lease_until = |at| fs.open_files.get_mut(&w).unwrap().lease_deadline = Some(at);
+        lease_until(Instant::now() + AGE);
+        assert_eq!(fs.lookup("/f").await.unwrap().size, 100, "lease held: nobody else wrote");
+        lease_until(Instant::now());
+        assert_eq!(fs.lookup("/f").await.unwrap().size, 200, "another client's append is hidden");
+        assert_eq!(fs.writer_eof("/f"), None, "readdirplus withholds the attributes");
+    }
+
+    /// The reply of a SetFileSize that the manager applied is lost (here: no
+    /// manager answers at all), so the size is the manager's to tell.
+    #[tokio::test]
+    async fn a_size_change_with_unknown_outcome_drops_the_writers_size() {
+        for truncate in [false, true] {
+            let fs = fs(false);
+            let cs = fs.write_buffer.chunk_size() as u64;
+            *fs.locations_fetch_hook.lock().unwrap() = Some(Box::new(move |_| holes("/f", 1000, cs)));
+            let w = open_sized(&fs, "/f", OpenFlags::ReadWrite, Some(1000));
+            assert_eq!(fs.lookup("/f").await.unwrap().size, 1000, "cached now");
+            let res = if truncate { fs.truncate("/f", Some(w), 0).await } else { fs.set_size(w, 0).await };
+            assert!(format!("{:#}", res.unwrap_err()).contains("set_file_size: no managers configured"));
+            *fs.locations_fetch_hook.lock().unwrap() = Some(Box::new(move |_| holes("/f", 0, cs)));
+            assert_eq!(fs.lookup("/f").await.unwrap().size, 0, "size before the change, truncate={truncate}");
+        }
+    }
+
+    /// Nothing was applied: the snapshot stays, a re-acquired lease is still
+    /// checked against it (#134).
+    #[test]
+    fn a_refused_size_change_keeps_the_snapshot() {
+        let fs = fs(false);
+        open_sized(&fs, "/f", OpenFlags::ReadWrite, Some(1000));
+        fs.stale_if_maybe_applied("/f", &anyhow::anyhow!("SetFileSize failed: SetFileSize: '/f' not found"));
+        assert_eq!(fs.writer_eof("/f"), Some(1000));
     }
 
     /// Only paths kept long enough for a trusted listing to ask for them.

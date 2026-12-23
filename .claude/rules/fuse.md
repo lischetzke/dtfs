@@ -26,11 +26,13 @@ Narrative and bug history: `docs/src/internals/invariants.md` § A.8
   in-flight set after the fetch, then the handle's snapshot (a commit
   gone from the set merged or set `None` before it ended), so no own
   commit can cause a refusal.
-  A commit failing with an unknown outcome (`commit_outcome_unknown`:
-  timeout, transport, Unknown/Unavailable/Internal; not a `rejected`
-  response or a definite status) sets the path's handles `locations =
-  None` before the restore: it may have applied our chunk ids, which the
-  snapshot lacks, and the re-acquire would refuse forever.
+  A commit or SetFileSize failing with an unknown outcome
+  (`commit_outcome_unknown`: timeout, transport, Unknown/Unavailable/
+  Internal; not a `rejected` response or a definite status) sets the path's
+  handles `locations = None` (`stale_if_maybe_applied`; a commit before the
+  restore): it may have applied our chunk ids, which the snapshot lacks,
+  and the re-acquire would refuse forever, or a size the snapshot does not
+  have.
 - Background prefetch is bounded by `client.chunk_read_timeout_secs`
   like the foreground fetch (`0` = unbounded).
 - `flush()` drops the `lock_owner`'s POSIX locks (kernel close contract).
@@ -59,11 +61,13 @@ Narrative and bug history: `docs/src/internals/invariants.md` § A.8
 - A size given to the kernel (readdirplus, lookup, getattr) becomes its
   i_size, and the next append or SEEK_END write lands there: never report
   less than write() accepted. While a writable handle of the path has a
-  current snapshot it is `writer_eof` (buffer + in flight FIRST, then the
-  handles' snapshots, max: order of `eof_after`), whatever the listing,
-  cache or manager says; `visible_size` alone misses a commit that has
-  retired. Otherwise lookup takes max(buffered end read BEFORE the
-  cache/fetch, manager size), and readdirplus, which must not send an RPC
+  current snapshot and its lease has not passed the local deadline, it is
+  `writer_eof` (buffer + in flight FIRST, then the handles' snapshots, max:
+  order of `eof_after`), whatever the listing, cache or manager says;
+  `visible_size` alone misses a commit that has retired. Otherwise (an idle
+  writer loses its lease after 120 s, then another client may write)
+  lookup takes max(buffered end read BEFORE the cache/fetch, manager
+  size), and readdirplus, which must not send an RPC
   per entry, keeps the listing's size, except for a file written since the
   listing was requested (`written_since`: a writable handle, or a writer
   closed, a truncate or a rename onto the path in `recent_writes`) and for
