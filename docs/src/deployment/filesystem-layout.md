@@ -73,12 +73,20 @@ release that changes a unit needs the role to install it.
 |---|---|---|---|---|
 | `dtfs-manager.service` | `/usr/local/bin/dtfs-manager --config /etc/dtfs/manager.toml` | dtfs | 30 s | `NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`, `ReadWritePaths=/var/lib/dtfs/manager` |
 | `dtfs-data.service` | `/usr/local/bin/dtfs-data --config /etc/dtfs/data.toml` | dtfs | 45 s | same, `ReadWritePaths=/var/lib/dtfs/data`; disks must be added by drop-in |
-| `dtfs-fuse@.service` | `/usr/local/bin/dtfs-fuse --config /etc/dtfs/fuse.toml --mountpoint /%I` | root | 45 s | `AmbientCapabilities=CAP_SYS_ADMIN`, `MountFlags=shared`, no `PrivateTmp` (it would hide the mount) |
+| `dtfs-fuse@.service` | `/usr/local/bin/dtfs-fuse --config /etc/dtfs/fuse.toml --mountpoint /%I` | root | 110 s | `AmbientCapabilities=CAP_SYS_ADMIN`, `MountFlags=shared`, no `PrivateTmp` (it would hide the mount) |
 
 Common: `Restart=on-failure`, `RestartSec=5`, `LimitNOFILE=65535`,
 `After=network-online.target`, `WantedBy=multi-user.target`, journald rate limit
 (`LogRateLimitIntervalSec=10`, `LogRateLimitBurst=2000`). `RUST_LOG` defaults to
 `dtfs=info` plus quiet `tonic`/`h2`/`openraft`.
+
+`dtfs-fuse@.service` also has `After=dtfs-manager.service dtfs-data.service`.
+systemd stops units in the reverse order, so on a combined host the client commits
+its buffered writes before the data node and manager stop. A role that ships its
+own client unit must keep this ordering: without it a clean reboot can lose writes
+that `write.async_commit` already acknowledged. The order applies to a shutdown or
+reboot only: `systemctl stop` with several units in one command starts each stop at
+once, so by hand stop the client first and wait for it.
 
 Instance naming for the client: `dtfs-fuse@<systemd-escape --path MOUNT>.service`.
 The stock unit reads the fixed config path `/etc/dtfs/fuse.toml`, so one host

@@ -1,7 +1,9 @@
 [Unit]
 Description=DTFS FUSE Mount (/%I)
 Documentation=https://github.com/lischetzke/dtfs
-After=network-online.target
+# Units stop in the reverse order of After=: on a host that also runs a data
+# node or manager, the client must commit its buffered writes before they stop.
+After=network-online.target dtfs-manager.service dtfs-data.service
 Wants=network-online.target
 
 [Service]
