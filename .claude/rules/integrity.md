@@ -85,9 +85,21 @@ text there.
    orphan reaper reclaims bytes, passing the listed `.dat` mtime as
    `DeleteChunkRequest.if_mtime_le_ms` (data node skips a newer, re-uploaded copy). The reaper re-reads the node view after
    `ListChunks` and never de-locates a chunk recorded under another disk
-   of the same node. Orphan/de-located reap grace is measured on the on-disk `.dat` mtime; the unreferenced verdict is
+   of the same node. Orphan/de-located reap grace is measured on the on-disk `.dat` mtime; the unrecorded verdict is
    node-wide (no row names the node on any disk), the delete carries the
-   reported disk id; unknown mtime defers the reap. Grace floors:
+   reported disk id; unknown mtime defers the reap. Unrecorded is not
+   enough to delete: a chunk any file references goes only when a row for
+   the hash on another node passes `survivor_replica_tier`, that copy
+   answers `VerifyChunk`, and the row, that node and the swept node still
+   qualify when re-read after the verify (`other_copy_verified`).
+   Everything else keeps it: counted per node as `kept_referenced`, one
+   warn and one `orphan.kept_referenced` audit entry per node and sweep.
+   Not swept at all, in-state-missing check included (`sweep_address`,
+   checked before and after the listing): Down/Failed nodes, nodes silent
+   for `MAX_NODE_SILENCE_MS` (10 min; Maintenance, Draining and Quarantined
+   never turn Down), and every entry that shares a gRPC address or a disk
+   uuid with another data node entry. Not covered: metadata restored from
+   an older backup (chunks it does not know are unreferenced). Grace floors:
    config `orphan_grace_secs` >= 6 h, one-shot manual reap
    (`POST /api/v1/scrub/orphans`) >= `MANUAL_ORPHAN_GRACE_FLOOR_SECS`
    (1 h); timer and manual share one single-flight token, and a dry run

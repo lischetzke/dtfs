@@ -1268,17 +1268,21 @@ fn replica_location_proto(
     })
 }
 
-/// Reverse-lookup the numeric node ID for a given gRPC address.
+/// Reverse-lookup the numeric node ID for a given gRPC address. A dead entry
+/// may share the address with its replacement: one that is not Down/Failed
+/// wins, then the newest heartbeat (the dead one may not be marked Down yet),
+/// then the lowest id.
 ///
 /// Storing numeric IDs in `ChunkLocationEntry.node_id` keeps the field type
 /// consistent — the scheduler always parses it as `u64` (fix for issue #7).
 fn node_id_from_grpc_addr(sm: &StateMachineData, addr: &str) -> String {
     // Scheme-insensitive: an unresolved address is rejected at commit.
-    let bare = |a: &str| a.trim_start_matches("http://").trim_start_matches("https://").to_string();
-    let want = bare(addr);
+    let want = norm_grpc_addr(addr);
     sm.nodes
         .iter()
-        .find(|(_, n)| bare(&n.grpc_addr) == want)
+        .rev() // max_by_key keeps the last of equals
+        .filter(|(_, n)| norm_grpc_addr(&n.grpc_addr) == want)
+        .max_by_key(|(_, n)| (!matches!(n.health, HealthStatus::Down | HealthStatus::Failed), n.last_seen_ms))
         .map(|(id, _)| id.to_string())
         .unwrap_or_else(|| addr.to_string())
 }
@@ -1697,7 +1701,7 @@ pub(crate) fn min_maintained_replicas(
     per_chunk.values().map(|s| s.len()).min().unwrap_or(usize::MAX)
 }
 
-fn norm_grpc_addr(a: &str) -> String {
+pub(crate) fn norm_grpc_addr(a: &str) -> String {
     a.trim_start_matches("http://")
         .trim_start_matches("https://")
         .to_string()

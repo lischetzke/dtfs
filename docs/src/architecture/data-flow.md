@@ -113,10 +113,11 @@ Other write-side operations:
 
 Chunks no file references accumulate after an unlink, an overwrite or an aborted write. The orphan reaper runs on the manager leader every `orphan_interval_secs` (default 24 h):
 
-1. List chunks on a data node (`ListChunks`).
+1. List chunks on a data node (`ListChunks`). Nodes that are Down, Failed or silent, and entries that share an address or a disk with another entry, are left out.
 2. Re-read the node's view of the state machine after listing, so a chunk registered while the listing ran is not mistaken for an orphan.
-3. For chunks still unreferenced, wait out the grace period (`orphan_grace_secs`, default 24 h, minimum 6 h: a lower value fails manager startup) measured on the `.dat` mtime of that disk. An unknown mtime defers the reap.
-4. De-locate through Raft first, then delete bytes. The `DeleteChunk` carries `if_mtime_le_ms` set to the mtime from the listing, and the data node refuses the delete (`was_present = false`) if the `.dat` is newer by then, so a re-upload of the same content between listing and delete survives. A chunk recorded under a different disk of the same node is never reaped by a listing of this disk.
+3. For chunks that no row records on this node, wait out the grace period (`orphan_grace_secs`, default 24 h, minimum 6 h: a lower value fails manager startup) measured on the `.dat` mtime of that disk. An unknown mtime defers the reap.
+4. A chunk that files still use is kept unless a recorded copy on another live node passes `VerifyChunk`.
+5. Delete the bytes; no row names them, so there is nothing to remove through Raft. The `DeleteChunk` carries `if_mtime_le_ms` set to the mtime from the listing, and the data node refuses the delete (`was_present = false`) if the `.dat` is newer by then, so a re-upload of the same content between listing and delete survives. A chunk recorded under a different disk of the same node is never reaped by a listing of this disk.
 
 See the [Orphan Cleanup Runbook](../operations/orphan-cleanup-runbook.md).
 

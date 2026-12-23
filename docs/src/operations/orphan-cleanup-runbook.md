@@ -13,8 +13,10 @@ show them as "waiting" (count and bytes) next to the past-grace candidates.
 This is not the placement bucket "Dangling replica" (location rows of existing
 files whose node or disk is gone).
 
-`orphan_scrub` (Bug BC-7) reaps chunks present on disk but not in
-`state_machine.chunk_locations`. Default cadence is conservative
+`orphan_scrub` (Bug BC-7) reaps chunks that are on a data node's disk but
+that no metadata row records on that node: chunks no file references, and
+leftover copies of chunks that have another verified copy (see
+[What the reaper keeps](#what-the-reaper-keeps)). Default cadence is conservative
 (`orphan_interval_secs = 86400` = 1 d, `orphan_grace_secs = 86400` =
 1 d more before reap). On a freshly-upgraded cluster you may have
 weeks of accumulated orphans (in the lab: 24+ GB of 128 MB chunks
@@ -31,6 +33,32 @@ view is empty, the sweep is skipped with a warn log
 `GET /api/v1/scrub/orphans` `last_run.error`. All but the first condition
 are checked again before every delete; a sweep stopped there reports
 `aborted: <reason> after reaping N`.
+
+## What the reaper keeps
+
+**A chunk that files still use** but that no row records on this node is
+deleted only when another node has a recorded copy that is live (node not
+Down, Failed, Maintenance or Quarantined, disk not failed) and that copy just
+passed `VerifyChunk`. Otherwise it stays, whatever its age, and is counted
+as `kept_referenced` (column KEPT in `dtfs-cli scrub orphans-status`, "Kept"
+on the dashboard), with one warn line and one `orphan.kept_referenced` audit
+entry per node and sweep. It is neither a candidate nor waiting. A dry run
+judges by the rows alone and does not verify copies. A count that stays above
+0 usually means the data node runs under a new hostname: see
+[A data node under a new hostname](../deployment/decommission-replace.md#a-data-node-under-a-new-hostname).
+
+**A whole node** is not swept, and its `error` in the run record says why:
+
+| `error` | Meaning |
+|---|---|
+| `not swept: node is Down` / `Failed` | What answers on its address may be another machine. |
+| `not swept: no heartbeat for N minutes` | The same for a node in Maintenance, Draining or Quarantined (limit 10 minutes). Quarantined nodes that send heartbeats are swept. |
+| `not swept: shares gRPC address ... with data node X` or `shares disk uuid ...` | Two registry entries look like one machine. Neither is swept until one of them is gone; one warn line per pair and sweep names both. If the disks moved to a new hostname, give the node its old hostname back. If the old machine is gone, remove its entry. If two real machines have a cloned disk, delete `<mount>/.dtfs-disk-uuid` on one of them and restart its `dtfs-data`; it writes a new one. |
+
+**Not protected:** the reaper trusts the metadata. If the managers run on
+metadata restored from an older backup, chunks written after that backup are
+referenced by no file it knows and are deleted once they are past the grace.
+See [Restoring an older backup](./backup-recovery.md#restoring-an-older-backup).
 
 ## Option C: reap now (manual, one-time grace)
 
@@ -131,14 +159,15 @@ audit lines, then restore defaults.
 
 ## Safety notes
 
-- `orphan_scrub` respects `enforce_anchor`: a chunk that LOOKS
-  orphan but matches a mandatory-anchor policy is never reaped
-  (`state_machine.rs` apply path).
+- The reaper does not look at the volume's anchor policy. What protects a
+  copy in the anchor datacenter is its metadata row: a chunk recorded on a
+  node is never reaped there. An unrecorded one follows the rules in
+  [What the reaper keeps](#what-the-reaper-keeps), in every datacenter.
 - Bug CB — the reap grace is measured against each chunk's durable
   on-disk `.dat` mtime (`scheduler.rs::orphan_reap_due`), reported by
   `ListChunks`, NOT a manager-local "first observed orphan" clock.
-  A chunk is reaped only when it is unreferenced AND its mtime is at
-  least `orphan_grace_secs` old. This survives manager restarts and
+  A chunk is reaped only when it is unreferenced (or a verified copy
+  replaces it) AND its mtime is at least `orphan_grace_secs` old. This survives manager restarts and
   leadership changes, so an accelerated drain still completes even if a
   manager bounces mid-drain. A chunk re-attached (re-referenced by a
   file) before the reap is preserved by the orphan check.

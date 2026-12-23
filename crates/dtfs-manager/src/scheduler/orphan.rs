@@ -116,11 +116,14 @@ impl TaskScheduler {
     /// Run the orphan_scrub loop forever. Each tick:
     /// 1. Walk every data node, call `ListChunks`, get the on-disk
     ///    `chunk_id -> .dat mtime` map.
-    /// 2. Diff against the union of every file's chunk hashes
+    ///    A node that is Down, Failed or silent, or whose entry looks like a
+    ///    second name of another one, is left alone (`sweep_address`).
+    /// 2. Take the chunks no row records on this node
     ///    (`chunk_delocated_on_node`).
-    /// 3. Reap each orphan whose durable mtime is at least `grace_secs`
-    ///    old (`orphan_reap_due`): call `DeleteChunkReplica` on the node +
-    ///    audit `orphan.reaped`. Bug CB — the grace is measured against
+    /// 3. Reap each whose durable mtime is at least `grace_secs` old
+    ///    (`orphan_reap_due`) and that no file references, or that another
+    ///    recorded copy replaces (`other_copy_verified`): call
+    ///    `DeleteChunkReplica` on the node + audit `orphan.reaped`. Bug CB — the grace is measured against
     ///    the chunk's on-disk mtime, NOT a manager-local first-observed
     ///    clock, so it survives restarts / leadership changes and a
     ///    deleted file's chunks reclaim even under rolling-restart churn.
@@ -250,11 +253,11 @@ impl TaskScheduler {
         // Per-node expected sets are built just before each node's ListChunks.
         let (data_nodes, in_state_rows, already_quarantined) = {
             let sm = self.state_data.read().await;
-            let nodes: Vec<(u64, String)> = sm
+            let nodes: Vec<u64> = sm
                 .nodes
                 .iter()
                 .filter(|(_, n)| matches!(n.role, dtfs_common::types::NodeRole::Data))
-                .map(|(id, n)| (*id, n.grpc_addr.clone()))
+                .map(|(id, _)| *id)
                 .collect();
             let rows: usize = sm.files.values().map(|f| f.chunks.len()).sum();
             let quarantined: std::collections::HashSet<u64> = sm
@@ -281,11 +284,12 @@ impl TaskScheduler {
         {
             anyhow::bail!("sweep skipped: {reason}");
         }
+        warn_same_machine_entries(&self.state_data.read().await.nodes, &data_nodes);
 
         let mut reaped: usize = 0;
         let mut aborted: Option<&'static str> = None;
 
-        'nodes: for (node_id, grpc_addr) in &data_nodes {
+        'nodes: for node_id in &data_nodes {
             // CR2-7-3 / MGR-13 — re-check leadership at the top of EVERY node
             // iteration. A sweep over a 50 TB anchor node can span an
             // election; without this a leader that just lost leadership kept
@@ -304,8 +308,17 @@ impl TaskScheduler {
                 aborted = Some(reason);
                 break 'nodes;
             }
-            if grpc_addr.is_empty() { continue; }
+            let target = sweep_address(&self.state_data.read().await.nodes, *node_id);
+            if target.as_ref().is_ok_and(|a| a.is_empty()) { continue; }
             let node_stats = rec.nodes.entry(node_id.to_string()).or_default();
+            let grpc_addr = match target {
+                Ok(addr) => addr,
+                Err(why) => {
+                    debug!(node = %node_id, %why, "orphan_scrub: node skipped");
+                    node_stats.error = Some(why);
+                    continue;
+                }
+            };
             node_stats.waiting_bytes = Some(0);
             node_stats.candidate_bytes = Some(0);
             // Bug BF-8 — what the SM expects on this node BEFORE its listing
@@ -320,7 +333,7 @@ impl TaskScheduler {
             } else {
                 None
             };
-            let on_disk = match self.list_chunks_on_node(grpc_addr).await {
+            let on_disk = match self.list_chunks_on_node(&grpc_addr).await {
                 Ok(s) => s,
                 Err(e) => {
                     warn!(node = %node_id, error = %e, "Bug BC-7: ListChunks failed");
@@ -341,10 +354,18 @@ impl TaskScheduler {
             // this node's view from the CURRENT state machine before any
             // reap decision, so a replica registered or removed meanwhile is
             // judged on fresh state.
-            let view = {
+            let (view, target) = {
                 let sm = self.state_data.read().await;
-                NodeReapView::from_files(&sm.files, *node_id)
+                (NodeReapView::from_files(&sm.files, *node_id), sweep_address(&sm.nodes, *node_id))
             };
+            // Went Down, was replaced or changed its address meanwhile: the
+            // listing may be another machine's.
+            if target.as_ref() != Ok(&grpc_addr) {
+                node_stats.error = Some(target.err().unwrap_or_else(|| "not swept: address changed during the listing".into()));
+                node_stats.waiting_bytes = None;
+                node_stats.candidate_bytes = None;
+                continue;
+            }
             // Bug BF-8 — in-state-missing inverse. Before processing
             // the on-disk-not-in-state loop, check what the state
             // machine THINKS this node holds; quarantine the node if
@@ -436,122 +457,154 @@ impl TaskScheduler {
                 }
             }
 
-            let mut due: Vec<(&String, &u64, &Option<u32>)> = Vec::new();
-            for (cid, (mtime_ms, disk_id_opt, size)) in &on_disk {
-                // CO-3-2 / CR2-7-2 (MGR-10) — a chunk on this node's disk
-                // for which the SM records NO location entry naming this
-                // node, on ANY of its disks, is a reap candidate: either a
-                // phantom replica (the rebalance / excess-spill path drops
-                // the SM entry via `RemoveChunkLocation` but never deletes
-                // the de-located bytes) or a Bug BP-4 orphan (no file
-                // references the hash, so no row names any node). A chunk a
-                // file still points at on this node stays in the expected
-                // set, and the mtime grace protects an in-flight put whose
-                // `commit_chunk_locations` Raft write has not yet applied.
-                // A copy recorded under ANOTHER disk id of the same node is
-                // never deleted (co-located leftovers may leak instead); the
-                // delete carries the reported disk_id so only that disk's
-                // copy is touched.
-                //
-                // Bug CB — measure the reap grace against the chunk's
-                // DURABLE on-disk mtime, not a manager-local "first
-                // observed orphan" clock. The old in-memory tracker reset
-                // on every manager restart / leadership change, so under
-                // rolling-restart churn a manager never accumulated the
-                // 24h grace and orphaned chunks were never reaped (disk
-                // usage of deleted files never dropped). The mtime survives
-                // restarts; a freshly-written chunk (recent mtime) is still
-                // protected against the in-flight put/promote race.
-                let candidate = orphan_reap_candidate(&view, cid);
-                if orphan_still_waiting(candidate, *mtime_ms, now_ms, grace_secs) {
-                    node_stats.count_waiting(*size);
-                }
-                if !orphan_reap_due(candidate, *mtime_ms, now_ms, grace_secs) {
-                    // Surface a known reap candidate we are deferring only
-                    // because its age is unknown (mtime 0 = pre-Bug-CB data
-                    // node), so a permanently-stalled reap is diagnosable.
-                    if candidate && *mtime_ms == 0 {
-                        debug!(
-                            node = %node_id, chunk = %cid,
-                            "Bug CB: orphan deferred — data node reported no \
-                             mtime (upgrade the data node to enable reaping)"
-                        );
+            // CO-3-2 / CR2-7-2 (MGR-10) — a chunk on this node's disk
+            // for which the SM records NO location entry naming this
+            // node, on ANY of its disks: either a phantom replica (the
+            // rebalance / excess-spill path drops the SM entry via
+            // `RemoveChunkLocation` but never deletes the de-located
+            // bytes), a Bug BP-4 orphan (no file references the hash, so
+            // no row names any node), or a chunk whose rows name an older
+            // id of this very machine. A chunk a file still points at on
+            // this node stays in the expected set, and the mtime grace
+            // protects an in-flight put whose `commit_chunk_locations`
+            // Raft write has not yet applied. A copy recorded under
+            // ANOTHER disk id of the same node is never deleted
+            // (co-located leftovers may leak instead); the delete carries
+            // the reported disk_id so only that disk's copy is touched.
+            let mut unrecorded: Vec<(&String, &(u64, Option<u32>, Option<u64>))> =
+                on_disk.iter().filter(|(cid, _)| orphan_reap_candidate(&view, cid)).collect();
+            // Nodes whose VerifyChunk failed during this node's sweep.
+            let mut no_answer = std::collections::HashSet::new();
+            for batch in unrecorded.chunks_mut(REAP_LOOKUP_BATCH) {
+                let others = {
+                    let sm = self.state_data.read().await;
+                    other_copies(&sm, *node_id, batch.iter().map(|c| c.0.as_str()))
+                };
+                // Unreferenced chunks first: they need no VerifyChunk.
+                batch.sort_by_key(|c| others[c.0.as_str()].is_some());
+                for &(cid, &(mtime_ms, disk_id_opt, size)) in batch.iter() {
+                    let others = others[cid.as_str()].as_deref();
+                    // Files use it and no other copy counts: never reaped,
+                    // however old, so not "waiting" either.
+                    let only_copy = matches!(others, Some([]));
+                    // Bug CB — measure the reap grace against the chunk's
+                    // DURABLE on-disk mtime, not a manager-local "first
+                    // observed orphan" clock. The old in-memory tracker reset
+                    // on every manager restart / leadership change, so under
+                    // rolling-restart churn a manager never accumulated the
+                    // 24h grace and orphaned chunks were never reaped (disk
+                    // usage of deleted files never dropped). The mtime survives
+                    // restarts; a freshly-written chunk (recent mtime) is still
+                    // protected against the in-flight put/promote race.
+                    if !only_copy && orphan_still_waiting(true, mtime_ms, now_ms, grace_secs) {
+                        node_stats.count_waiting(size);
                     }
-                    continue;
-                }
-                node_stats.count_candidate(*size);
-                if !dry_run {
-                    due.push((cid, mtime_ms, disk_id_opt));
-                }
-            }
+                    if !orphan_reap_due(true, mtime_ms, now_ms, grace_secs) {
+                        // Surface a known reap candidate we are deferring only
+                        // because its age is unknown (mtime 0 = pre-Bug-CB data
+                        // node), so a permanently-stalled reap is diagnosable.
+                        if mtime_ms == 0 {
+                            debug!(
+                                node = %node_id, chunk = %cid,
+                                "Bug CB: orphan deferred — data node reported no \
+                                 mtime (upgrade the data node to enable reaping)"
+                            );
+                        }
+                        continue;
+                    }
+                    // Replacement verified or unreferenced (CLAUDE.md
+                    // § A.3.3 (4)). A dry run judges by the rows alone.
+                    let keep = match others {
+                        None => false,
+                        Some([]) => true,
+                        Some(_) if dry_run => false,
+                        Some(o) => {
+                            !self.other_copy_verified(*node_id, &grpc_addr, cid, o, &mut no_answer).await
+                        }
+                    };
+                    if keep {
+                        node_stats.kept_referenced += 1;
+                        continue;
+                    }
+                    node_stats.count_candidate(size);
+                    if dry_run {
+                        continue;
+                    }
+                    let cause = if others.is_some() { "delocated" } else { "orphan" };
+                    let age_secs = now_ms.saturating_sub(mtime_ms) / 1000;
 
-            // Audit label only ("orphan" = no file references the hash):
-            // one pass that looks up just the due hashes.
-            let referenced = if due.is_empty() {
-                Default::default()
-            } else {
-                let sm = self.state_data.read().await;
-                referenced_hashes(&sm.files, due.iter().map(|d| d.0.as_str()))
-            };
-            for (cid, mtime_ms, disk_id_opt) in due {
-                let cause = if referenced.contains(cid.as_str()) { "delocated" } else { "orphan" };
-                let age_secs = now_ms.saturating_sub(*mtime_ms) / 1000;
-
-                // CR2-7-3 / MGR-13 — re-check leadership immediately before
-                // EACH delete (an election can land between two candidates
-                // of one node's listing). No catch-up check; see node top.
-                if let Some(reason) = self.orphan_delete_refusal_now(view.rows) {
-                    self.audit.log(
-                        "scheduler",
-                        "orphan.sweep_aborted_not_leader",
-                        &format!(
-                            "aborted before delete node={node_id} chunk={cid}: {reason}; reaped_so_far={reaped}"
-                        ),
-                        "aborted",
-                    );
-                    aborted = Some(reason);
-                    break 'nodes;
-                }
-
-                // Past grace — reap.
-                // CO-1-1 / CO-3-2 / CR2-7-2 (MGR-10) — pass the exact
-                // disk_id when the data node reported one, so a de-located
-                // leftover on ONE disk of a node is reaped on that disk
-                // without touching a still-live replica of the same chunk
-                // on another disk of the same node. A pre-CR2-7-2 data
-                // node reports no disk_id -> `None` -> legacy node-wide
-                // first-found delete, unchanged.
-                match self
-                    .delete_chunk_replica_on_node_if_older(
-                        grpc_addr, cid, *disk_id_opt, "", Some(*mtime_ms),
-                    )
-                    .await
-                {
-                    Ok((was_present, freed)) => {
-                        let result_msg = if was_present {
-                            format!("freed_bytes={freed}")
-                        } else {
-                            "noop_already_absent".to_string()
-                        };
+                    // CR2-7-3 / MGR-13 — re-check leadership immediately before
+                    // EACH delete (an election can land between two candidates
+                    // of one node's listing). No catch-up check; see node top.
+                    if let Some(reason) = self.orphan_delete_refusal_now(view.rows) {
                         self.audit.log(
                             "scheduler",
-                            "orphan.reaped",
-                            &format!("node={node_id} chunk={cid} cause={cause} age_secs={age_secs}"),
-                            &result_msg,
+                            "orphan.sweep_aborted_not_leader",
+                            &format!(
+                                "aborted before delete node={node_id} chunk={cid}: {reason}; reaped_so_far={reaped}"
+                            ),
+                            "aborted",
                         );
-                        reaped += 1;
-                        node_stats.reaped += 1;
-                        *node_stats.bytes_freed.get_or_insert(0) += freed;
+                        aborted = Some(reason);
+                        break 'nodes;
                     }
-                    Err(e) => {
-                        warn!(
-                            node = %node_id, chunk = %cid, error = %e,
-                            "Bug BC-7: orphan reap delete RPC failed"
-                        );
-                        node_stats.delete_failed += 1;
+
+                    // Past grace — reap.
+                    // CO-1-1 / CO-3-2 / CR2-7-2 (MGR-10) — pass the exact
+                    // disk_id when the data node reported one, so a de-located
+                    // leftover on ONE disk of a node is reaped on that disk
+                    // without touching a still-live replica of the same chunk
+                    // on another disk of the same node. A pre-CR2-7-2 data
+                    // node reports no disk_id -> `None` -> legacy node-wide
+                    // first-found delete, unchanged.
+                    match self
+                        .delete_chunk_replica_on_node_if_older(
+                            &grpc_addr, cid, disk_id_opt, "", Some(mtime_ms),
+                        )
+                        .await
+                    {
+                        Ok((was_present, freed)) => {
+                            let result_msg = if was_present {
+                                format!("freed_bytes={freed}")
+                            } else {
+                                "noop_already_absent".to_string()
+                            };
+                            self.audit.log(
+                                "scheduler",
+                                "orphan.reaped",
+                                &format!("node={node_id} chunk={cid} cause={cause} age_secs={age_secs}"),
+                                &result_msg,
+                            );
+                            reaped += 1;
+                            node_stats.reaped += 1;
+                            *node_stats.bytes_freed.get_or_insert(0) += freed;
+                        }
+                        Err(e) => {
+                            warn!(
+                                node = %node_id, chunk = %cid, error = %e,
+                                "Bug BC-7: orphan reap delete RPC failed"
+                            );
+                            node_stats.delete_failed += 1;
+                        }
                     }
                 }
             }
+        }
+
+        // A dry run writes nothing: with `audit.replicate_via_raft` an audit
+        // entry is a Raft write.
+        for (node_id, n) in rec.nodes.iter().filter(|(_, n)| !dry_run && n.kept_referenced > 0) {
+            warn!(
+                node = %node_id, chunks = n.kept_referenced,
+                "orphan reaper kept chunks that files still use: no row names this node for them \
+                 and no other copy verified. Was this data node renamed?"
+            );
+            self.audit.log(
+                "scheduler",
+                "orphan.kept_referenced",
+                &format!("node={node_id} chunks={}", n.kept_referenced),
+                "kept",
+            );
         }
 
         rec.candidates = rec.nodes.values().map(|n| n.candidates).sum();
@@ -566,6 +619,46 @@ impl TaskScheduler {
             anyhow::bail!("aborted: {reason} after reaping {reaped}");
         }
         Ok(())
+    }
+
+    /// May the unrecorded copy of `cid` on `node_id` go because one of
+    /// `others` replaces it? True once VerifyChunk has hashed that copy and
+    /// the state, read again afterwards, still counts it and still lets this
+    /// node be swept. Everything unknown or failing is a no. A node that did
+    /// not answer is not asked again (`no_answer`): each try can take
+    /// `MIGRATION_RPC_TIMEOUT`. What remains: that copy is lost between its
+    /// verify and the delete that follows (one state read, one RPC).
+    async fn other_copy_verified(
+        &self,
+        node_id: u64,
+        grpc_addr: &str,
+        cid: &str,
+        others: &[OtherCopy],
+        no_answer: &mut std::collections::HashSet<u64>,
+    ) -> bool {
+        for o in others {
+            if no_answer.contains(&o.node_id) {
+                continue;
+            }
+            let Some(addr) = self.node_grpc_addr(o.node_id).await else { continue };
+            match self.verify_chunk(&addr, cid, Some(o.disk_id)).await {
+                Ok(true) => {
+                    let sm = self.state_data.read().await;
+                    if o.still_counts(&sm, cid) && sweep_address(&sm.nodes, node_id).as_deref() == Ok(grpc_addr) {
+                        return true;
+                    }
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    warn!(
+                        node = o.node_id, chunk = %cid, error = %e,
+                        "orphan reaper: other copy not verified, its node is not asked again this sweep"
+                    );
+                    no_answer.insert(o.node_id);
+                }
+            }
+        }
+        false
     }
 
     /// `orphan_delete_refusal` on the current Raft metrics.
@@ -895,12 +988,13 @@ impl DelocateOps for SchedulerDelocate<'_> {
 /// `node_expected` is the set of chunk hashes the SM believes this node
 /// holds (the union across all of the node's disks; built from every file's
 /// chunk locations). A chunk on the node's disk that is NOT in that set has
-/// no live location entry naming the node, so the bytes are safe to reap
-/// (node-wide — a de-located node should hold no copy at all).
+/// no live location entry naming the node (node-wide — a de-located node
+/// should hold no copy at all). That alone does not make it safe to reap: a
+/// renamed data node holds the only copies of chunks recorded under its old
+/// id, so the caller needs another verified copy (`other_copy_verified`).
 ///
 /// Bug BP-4 — a chunk referenced by NO file is named by no node either, so
-/// it is absent from every `node_expected` and is reapable; a chunk a file
-/// still points at is never reapable (CLAUDE.md §A.6 #8). The
+/// it is absent from every `node_expected` and is reapable. The
 /// caller still gates the actual delete behind the mtime grace, so an
 /// in-flight put/promote whose `commit_chunk_locations` Raft write has not
 /// yet applied (recent mtime) is never dropped.
@@ -954,18 +1048,125 @@ impl NodeReapView {
     }
 }
 
-/// The subset of `wanted` that some file references (one pass, no set of
-/// the whole namespace).
-pub(crate) fn referenced_hashes<'a>(
-    files: &std::collections::BTreeMap<String, dtfs_raft::state_machine::FileMetadata>,
+/// Unrecorded chunks judged per pass over the file table. The usual sweep
+/// needs one pass; a node whose chunks are all recorded under another id has
+/// millions, and this bounds the lookup map.
+const REAP_LOOKUP_BATCH: usize = if cfg!(test) { 4 } else { 200_000 };
+
+/// A recorded copy of a chunk on another node, and one file that records it
+/// (to find the row again without a pass over the file table).
+pub(crate) struct OtherCopy {
+    node_id: u64,
+    disk_id: u32,
+    path: String,
+}
+
+impl OtherCopy {
+    /// Is the row still there, on a node and disk that may authorise a delete?
+    fn still_counts(&self, sm: &StateMachineData, hash: &str) -> bool {
+        survivor_replica_tier(sm.nodes.get(&self.node_id), self.disk_id).is_some()
+            && sm.files.get(&self.path).is_some_and(|f| {
+                f.chunks.iter().any(|c| {
+                    c.chunk_hash == hash && c.disk_id == self.disk_id && c.node_id.parse() == Ok(self.node_id)
+                })
+            })
+    }
+}
+
+/// For each of `wanted`: `None` when no file references it, else its copies
+/// on nodes other than `node_id` that may authorise a delete
+/// (`survivor_replica_tier`), possibly none. One pass over the file table.
+pub(crate) fn other_copies<'a>(
+    sm: &StateMachineData,
+    node_id: u64,
     wanted: impl IntoIterator<Item = &'a str>,
-) -> std::collections::HashSet<&'a str> {
-    let wanted: std::collections::HashSet<&'a str> = wanted.into_iter().collect();
-    files
-        .values()
-        .flat_map(|f| f.chunks.iter())
-        .filter_map(|c| wanted.get(c.chunk_hash.as_str()).copied())
-        .collect()
+) -> HashMap<&'a str, Option<Vec<OtherCopy>>> {
+    let mut found: HashMap<&'a str, Option<Vec<OtherCopy>>> = wanted.into_iter().map(|h| (h, None)).collect();
+    for (path, f) in &sm.files {
+        for c in &f.chunks {
+            let Some(copies) = found.get_mut(c.chunk_hash.as_str()) else { continue };
+            let copies = copies.get_or_insert_with(Vec::new);
+            let Ok(node) = c.node_id.parse::<u64>() else { continue };
+            if node == node_id
+                || copies.iter().any(|o| o.node_id == node && o.disk_id == c.disk_id)
+                || survivor_replica_tier(sm.nodes.get(&node), c.disk_id).is_none()
+            {
+                continue;
+            }
+            copies.push(OtherCopy { node_id: node, disk_id: c.disk_id, path: path.clone() });
+        }
+    }
+    found
+}
+
+/// Another data node entry that is the same machine as `node_id`, as far as
+/// the state can tell: same gRPC address (scheme aside) or a disk with the
+/// same uuid. Returns its id and what they share.
+fn same_machine_entry(
+    nodes: &std::collections::BTreeMap<u64, dtfs_raft::NodeInfo>,
+    node_id: u64,
+) -> Option<(u64, String)> {
+    let n = nodes.get(&node_id)?;
+    let addr = crate::metadata::norm_grpc_addr(&n.grpc_addr);
+    nodes
+        .iter()
+        .filter(|(id, m)| **id != node_id && m.role == NodeRole::Data)
+        .find_map(|(id, m)| {
+            if !addr.is_empty() && crate::metadata::norm_grpc_addr(&m.grpc_addr) == addr {
+                return Some((*id, format!("gRPC address {addr}")));
+            }
+            let same = n.disks.iter().find(|d| !d.uuid.is_empty() && m.disks.iter().any(|e| e.uuid == d.uuid))?;
+            Some((*id, format!("disk uuid {}", same.uuid)))
+        })
+}
+
+/// Longest time without a heartbeat after which the reaper still trusts that
+/// an entry's address leads to that entry's data node.
+const MAX_NODE_SILENCE_MS: u64 = 10 * 60_000;
+
+/// Address of data node `node_id` if the reaper may sweep it, else why not.
+/// - Two entries for one machine: rows name one id, so a sweep of the other
+///   finds every chunk of the machine unrecorded (or its own rows missing).
+/// - Down/Failed: whatever answers there now may be another machine.
+/// - Silent: the same for Maintenance, Draining and Quarantined, which never
+///   turn Down. If the old address leads to a replacement known under another
+///   one (LAN and VPN), that machine's copies would even verify themselves.
+fn sweep_address(
+    nodes: &std::collections::BTreeMap<u64, dtfs_raft::NodeInfo>,
+    node_id: u64,
+) -> Result<String, String> {
+    let Some(n) = nodes.get(&node_id) else {
+        return Err("not swept: node is not registered any more".into());
+    };
+    if let Some((other, shared)) = same_machine_entry(nodes, node_id) {
+        return Err(format!("not swept: shares {shared} with data node {} ({other})", nodes[&other].hostname));
+    }
+    if matches!(n.health, HealthStatus::Down | HealthStatus::Failed) {
+        return Err(format!("not swept: node is {:?}", n.health));
+    }
+    let silent_ms = now_millis().saturating_sub(n.last_seen_ms);
+    // 0 = no heartbeat recorded, as in the health monitor.
+    if n.last_seen_ms != 0 && silent_ms > MAX_NODE_SILENCE_MS {
+        return Err(format!("not swept: no heartbeat for {} minutes", silent_ms / 60_000));
+    }
+    Ok(n.grpc_addr.clone())
+}
+
+/// One warning per pair of entries `sweep_address` refuses as one machine.
+fn warn_same_machine_entries(nodes: &std::collections::BTreeMap<u64, dtfs_raft::NodeInfo>, data_nodes: &[u64]) {
+    let mut seen = std::collections::BTreeSet::new();
+    for id in data_nodes {
+        let Some((other, shared)) = same_machine_entry(nodes, *id) else { continue };
+        if seen.insert((*id.min(&other), *id.max(&other))) {
+            warn!(
+                node = id, hostname = %nodes[id].hostname,
+                other_node = other, other_hostname = %nodes[&other].hostname, %shared,
+                "orphan reaper: two data node entries look like one machine, neither is swept. \
+                 Disks moved to a new hostname: give the node its old hostname back. \
+                 Old machine gone for good: remove its entry (decommission or remove-dead)"
+            );
+        }
+    }
 }
 
 /// Oldest quorum acknowledgement (`RaftMetrics::last_quorum_acked`) the orphan
@@ -1057,10 +1258,10 @@ pub(crate) fn orphan_still_waiting(
     is_orphan && chunk_mtime_ms != 0 && !orphan_reap_due(is_orphan, chunk_mtime_ms, now_ms, grace_secs)
 }
 
-/// Is the on-disk copy `cid` a reap candidate, age aside? Exactly when no
+/// Can the on-disk copy `cid` be a reap candidate, age aside? Exactly when no
 /// row names this node for it (CO-3-2). A Bug BP-4 orphan (no file
-/// references the hash) always qualifies; the "orphan" vs "delocated" audit
-/// label is decided afterwards for the due candidates (`referenced_hashes`).
+/// references the hash) always is one; a chunk files still use (audit label
+/// "delocated") only with another copy, looked up afterwards (`other_copies`).
 pub(crate) fn orphan_reap_candidate(view: &NodeReapView, cid: &str) -> bool {
     view.delocated(cid)
 }
@@ -1075,16 +1276,20 @@ pub(crate) const MANUAL_ORPHAN_GRACE_FLOOR_SECS: u64 = 3600;
 pub struct OrphanNodeStats {
     /// Chunks ListChunks reported.
     pub listed: usize,
-    /// Reap candidates past grace (what a dry run would delete).
+    /// Reap candidates past grace: what the run deletes, or a dry run would
+    /// (it judges by the rows alone, without VerifyChunk).
     pub candidates: usize,
     /// Bytes of the past-grace candidates; `None` when any size is unknown
     /// (older data node) or the listing failed.
     pub candidate_bytes: Option<u64>,
-    /// Unreferenced chunks still inside the grace (known mtime, younger
-    /// than `grace_secs`): reaped by a later run.
+    /// Such chunks still inside the grace (known mtime, younger than
+    /// `grace_secs`): reaped by a later run.
     pub waiting: usize,
     /// Bytes of the waiting chunks; `None` as for `candidate_bytes`.
     pub waiting_bytes: Option<u64>,
+    /// Past-grace chunks that no row records on this node but files still
+    /// use, kept because no other verified copy exists. Not candidates.
+    pub kept_referenced: usize,
     pub reaped: usize,
     pub delete_failed: usize,
     /// Freed bytes as reported by the data node; `None` on a dry run.
@@ -1131,7 +1336,7 @@ pub struct OrphanRunRecord {
     pub candidates: usize,
     /// Sum of the nodes' `candidate_bytes`; `None` if any node is unknown.
     pub candidate_bytes: Option<u64>,
-    /// Unreferenced chunks still inside the grace, all nodes.
+    /// Sum of the nodes' `waiting`.
     pub waiting: usize,
     /// Sum of the nodes' `waiting_bytes`; `None` if any node is unknown.
     pub waiting_bytes: Option<u64>,
@@ -1477,8 +1682,10 @@ mod sched_audit_orphan_tests {
         let fs = files(vec![row(0, "h", "2", 1)]);
         let v = NodeReapView::from_files(&fs, 1);
         assert!(v.delocated("h"));
-        // Still referenced by a file, so labelled "delocated", not "orphan".
-        assert!(referenced_hashes(&fs, ["h"]).contains("h"));
+        // Still referenced by a file, so labelled "delocated", not "orphan";
+        // node 2 is not registered, so its copy authorises nothing.
+        let sm = StateMachineData { files: fs, ..Default::default() };
+        assert!(other_copies(&sm, 1, ["h"])["h"].as_deref().is_some_and(|o| o.is_empty()));
     }
 
     // ---- audit finding 6: reduced orphan-sweep memory ----
@@ -1502,9 +1709,10 @@ mod sched_audit_orphan_tests {
             orphan_delete_refusal(true, Some(Duration::ZERO), empty.rows),
             Some("empty namespace view")
         );
-        // Label lookup returns only wanted hashes that are referenced.
-        let r = referenced_hashes(&fs, ["b", "gone"]);
-        assert_eq!(r, ["b"].into());
+        // The lookup holds only the wanted hashes and tells referenced ones.
+        let sm = StateMachineData { files: fs, ..Default::default() };
+        let r = other_copies(&sm, 1, ["b", "gone"]);
+        assert_eq!((r.len(), r["b"].is_some(), r["gone"].is_some()), (2, true, false));
     }
 
     #[test]

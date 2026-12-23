@@ -97,7 +97,7 @@ Key points:
 | Cache | `cache_replicas.<tier>.{min,max}` | Tiering engine only, on read demand | Tiering demotion or operator flush |
 
 - The **anchor** is a volume setting (`anchor.datacenter`, optionally a required tier). At least one live replica of every chunk must sit in that datacenter. Datacenter names compare case-insensitively everywhere.
-- All metadata above is in the Raft state machine. Chunk bytes and `.meta` files are on data disks. If the two disagree, the orphan reaper and scrub reconcile them (see the invariants below).
+- All metadata above is in the Raft state machine. Chunk bytes and `.meta` files are on data disks. If the two disagree, the metadata wins: the orphan reaper deletes chunks no file references and drops rows whose bytes are missing (see the invariants below). Nothing rebuilds metadata from the chunks on disk.
 
 ## Safety invariants
 
@@ -109,7 +109,7 @@ Every change to a byte-touching path must preserve these. The detailed checklist
 4. **Remove from metadata first, bytes second.** Every replica removal goes through Raft first. If the Raft write fails or the state machine refuses it, no byte is deleted. A failed byte delete is never rolled back; the orphan reaper finishes it.
 5. **Never delete the last live replica or the anchor.** The state machine refuses a `RemoveChunkLocation` that would strand the anchor or remove the last live replica. A replica that justifies dropping another must itself be live.
 6. **Quarantine, do not delete.** A faulty chunk is renamed into `.dtfs/quarantine/`. A missing or torn `.meta` is repaired from a verified `.dat` before anything is quarantined.
-7. **Unlink does not delete bytes.** Removing a file drops its metadata. The orphan reaper reclaims unreferenced chunks after a grace period measured on the `.dat` mtime. The reaper is keyed by `(node_id, disk_id)`, re-reads the node view after listing, and never removes a chunk recorded under another disk of the same node.
+7. **Unlink does not delete bytes.** Removing a file drops its metadata. The orphan reaper reclaims unreferenced chunks after a grace period measured on the `.dat` mtime. The reaper is keyed by `(node_id, disk_id)`, re-reads the node view after listing, and never removes a chunk recorded under another disk of the same node, or one that files use unless another copy was just verified.
 8. **Snapshots never lose state.** A snapshot that cannot be persisted is a fatal Raft error (no silent log purge). A node whose snapshot is older than its purged log refuses to start as a voter.
 9. **Replication is never silently lowered.** A write must reach `min_replicas_before_ack` distinct `(node, disk)` replicas or the commit is rejected.
 10. **Mutations are authenticated.** With `cluster.shared_secret` set, every mutating RPC on every plane carries an HMAC stamp. See [Authentication](../security/authentication.md).

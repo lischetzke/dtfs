@@ -1804,7 +1804,7 @@
         const state = r.finished_ms ? (r.error ? 'Failed' : 'Finished') : 'Running';
         const nodes = Object.entries(r.nodes || {}).map(([id, n]) =>
             '<tr><td>' + esc((window._nodeNames || {})[id] || id) + '</td><td>' + esc(n.listed)
-            + '</td><td>' + esc(n.candidates) + '</td><td>' + esc(n.reaped) + '</td><td>'
+            + '</td><td>' + esc(n.candidates) + '</td><td>' + esc(n.kept_referenced) + '</td><td>' + esc(n.reaped) + '</td><td>'
             + esc(n.delete_failed) + '</td><td>' + esc(n.bytes_freed == null ? 'n/a' : fmtBytes(n.bytes_freed))
             + '</td><td>' + esc(n.error || '') + '</td></tr>').join('');
         el.innerHTML = '<div class="scrub-meta">'
@@ -1824,6 +1824,7 @@
             + (r.error ? '<div class="scrub-meta-item" style="color:var(--danger)"><span>Error:</span> ' + esc(r.error) + '</div>' : '')
             + '</div>'
             + (nodes ? '<table style="width:100%;font-size:.78rem"><thead><tr><th>Node</th><th>Listed</th><th>Candidates</th>'
+                + '<th title="Files still use the chunk and no other verified copy exists">Kept</th>'
                 + '<th>Reaped</th><th>Failed</th><th>Freed</th><th>Error</th></tr></thead><tbody>'
                 + nodes + '</tbody></table>' : '');
     }

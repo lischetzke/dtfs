@@ -2284,6 +2284,41 @@ mod mgr_loc_replica_is_live {
         assert_eq!(created_layout(None, "new".into(), 4), ("new".to_string(), 4));
     }
 
+    /// A dead entry and its replacement on the same address: a commit is
+    /// recorded on the live one, whichever id is lower.
+    #[test]
+    fn address_lookup_prefers_the_live_entry() {
+        use super::super::node_id_from_grpc_addr;
+        let mut sm = sm_with(HealthStatus::Healthy, DiskStatus::Healthy);
+        let mut n = sm.nodes.values().next().unwrap().clone();
+        sm.nodes.clear();
+        n.grpc_addr = "http://10.0.0.9:9500".into();
+        for (first, second, want) in [
+            (HealthStatus::Down, HealthStatus::Healthy, "3"),
+            (HealthStatus::Failed, HealthStatus::Quarantined, "3"),
+            (HealthStatus::Suspect, HealthStatus::Down, "2"),
+            // Nothing better known: any match beats an unresolved address.
+            (HealthStatus::Down, HealthStatus::Failed, "2"),
+        ] {
+            for (id, health) in [(2, first), (3, second)] {
+                n.health = health;
+                sm.nodes.insert(id, n.clone());
+            }
+            assert_eq!(node_id_from_grpc_addr(&sm, "10.0.0.9:9500"), want, "{first:?}/{second:?}");
+        }
+        // The dead one is not marked Down yet: the newer heartbeat decides,
+        // but never against a Down entry.
+        for (seen, health, want) in [([5, 9], HealthStatus::Healthy, "3"), ([9, 5], HealthStatus::Healthy, "2"), ([5, 9], HealthStatus::Down, "2")] {
+            sm.nodes.get_mut(&2).unwrap().health = HealthStatus::Healthy;
+            sm.nodes.get_mut(&3).unwrap().health = health;
+            for (id, s) in [2, 3].into_iter().zip(seen) {
+                sm.nodes.get_mut(&id).unwrap().last_seen_ms = s;
+            }
+            assert_eq!(node_id_from_grpc_addr(&sm, "10.0.0.9:9500"), want, "{seen:?} {health:?}");
+        }
+        assert_eq!(node_id_from_grpc_addr(&sm, "10.0.0.8:9500"), "10.0.0.8:9500");
+    }
+
     #[test]
     fn unresolved_commit_nodes_lists_only_addresses() {
         let mut a = row(0);

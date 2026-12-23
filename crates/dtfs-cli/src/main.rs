@@ -1937,12 +1937,14 @@ fn print_orphan_status(format: &OutputFormat, v: &Value) -> anyhow::Result<()> {
         println!("Error:            {e}");
     }
     if let Some(nodes) = r["nodes"].as_object() {
-        println!("{:<10} {:>10} {:>11} {:>8} {:>8} {:>12}  ERROR", "NODE", "LISTED", "CANDIDATES", "REAPED", "FAILED", "FREED");
+        // KEPT: files still use the chunk and no other verified copy exists.
+        println!("{:<10} {:>10} {:>11} {:>8} {:>8} {:>8} {:>12}  ERROR", "NODE", "LISTED", "CANDIDATES", "KEPT", "REAPED", "FAILED", "FREED");
         for (id, n) in nodes {
             let freed = n["bytes_freed"].as_u64().map(format_bytes).unwrap_or_else(|| "n/a".into());
+            let kept = n["kept_referenced"].as_u64().map_or_else(|| "n/a".into(), |k| k.to_string());
             println!(
-                "{:<10} {:>10} {:>11} {:>8} {:>8} {:>12}  {}",
-                id, n["listed"], n["candidates"], n["reaped"], n["delete_failed"], freed,
+                "{:<10} {:>10} {:>11} {:>8} {:>8} {:>8} {:>12}  {}",
+                id, n["listed"], n["candidates"], kept, n["reaped"], n["delete_failed"], freed,
                 n["error"].as_str().unwrap_or("")
             );
         }

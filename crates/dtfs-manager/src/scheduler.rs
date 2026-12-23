@@ -700,6 +700,8 @@ mod mgr_gc_lease_sweep_due_tests {
 mod tests;
 #[cfg(test)]
 mod dead_core_tests;
+#[cfg(test)]
+mod reaper_reference_tests;
 
 #[cfg(test)]
 mod migration_state_compat_tests {

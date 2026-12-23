@@ -158,6 +158,34 @@ answers `409` with a leader hint. See
 [Cluster Management → Adding a Manager Node](./cluster-management.md#adding-a-manager-node)
 for the full procedure and the learner-vs-voter distinction.
 
+### Restoring an older backup
+
+There is no reconcile step between restored metadata and the chunks on the data
+nodes. Every chunk the backup does not know counts as unreferenced, and the
+orphan reaper deletes it once its `.dat` is older than `orphan_grace_secs`
+(default one day). The first sweep runs about 30 seconds after the start of the
+manager that is leader by then. This hits the chunks of every file written after the backup, and
+also files the backup knows whose content was rewritten since. The same happens
+with new, empty managers as soon as the first new file exists. It also applies
+to a VM snapshot of the managers.
+
+Before the first restored or new manager starts, set a grace of many years in
+the `manager.toml` of **every** manager:
+
+```toml
+[scrub]
+orphan_grace_secs = 315360000   # 10 years: the reaper deletes nothing
+```
+
+- There is no upper limit. The manager reads the value from the file at start.
+- Do not use `POST /api/v1/config` with `write_to_disk` while this is in place:
+  it writes the configuration loaded at start and drops later edits of the file.
+- Do not run `dtfs-cli scrub orphans` with a shorter `--grace-secs`: a manual
+  run uses the grace it is given.
+- Deleted files free no space while the grace is this long. Set it back only
+  after everything you need from the time after the backup is written again.
+  From then on the unknown chunks are deleted.
+
 ### Full Manager Group Recovery
 
 If every manager has lost its Raft state but you hold a backup, recover
@@ -168,7 +196,8 @@ to form a second, divergent single-voter cluster (split-brain). The
 restored snapshot already carries the old membership, so the recovery is a
 restore-and-restart, not a re-bootstrap.
 
-1. Stop any surviving manager processes.
+1. Stop any surviving manager processes, and raise `orphan_grace_secs` in every
+   `manager.toml` ([Restoring an older backup](#restoring-an-older-backup)).
 
 2. Choose one host as the recovery node. Use the `data_dir` backup taken
    from one of the original managers (its identity = `hash([node].hostname)`
@@ -278,9 +307,12 @@ dtfs-cli scrub --level deep
 2. **If quorum is maintained:** Replace failed nodes normally. No backup restoration needed.
 
 3. **If quorum is lost but data nodes survive:**
+   - Raise the orphan grace first, see
+     [Restoring an older backup](#restoring-an-older-backup).
    - Restore manager group from backup.
-   - Data nodes reconnect and report their chunk inventories.
-   - The manager reconciles metadata with actual chunk locations.
+   - Data nodes reconnect with their heartbeats. Nothing rebuilds metadata from
+     the chunks on their disks: files created after the backup are gone from
+     the namespace.
 
 4. **If everything is lost:**
    - Restore managers from the most recent backup.
