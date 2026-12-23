@@ -763,7 +763,9 @@ impl Filesystem for DtfsFuse3Adapter {
         // O_APPEND from the WRITE, not from the open: the kernel sends the
         // fd's current flags (fcntl can change them; FUSE_CREATE fds included)
         // and 0 for mmap write-back, which borrows any writable fd.
-        let append = Self::has_append(flags);
+        // Not with O_DIRECT: the kernel sends the pieces of one large write
+        // concurrently (FUSE_ASYNC_DIO), only their offsets have the order.
+        let append = Self::has_append(flags) && flags as libc::c_int & libc::O_DIRECT == 0;
         timed(Op::Write, async {
             match self.fs.write_at(fh, offset, data, append).await {
                 Ok(written) => Ok(ReplyWrite { written }),
@@ -2357,5 +2359,12 @@ mod local_writer_size_tests {
     async fn other_writes_keep_the_offset_they_are_given() {
         assert_eq!(write_at_0(libc::O_RDWR).await, (Some(100), 2));
         assert_eq!(write_at_0(0).await, (Some(100), 2));
+    }
+
+    /// The pieces of one large O_DIRECT append arrive in any order: each one
+    /// belongs at its own offset, not at the end the others left.
+    #[tokio::test]
+    async fn direct_append_keeps_the_offset_of_each_piece() {
+        assert_eq!(write_at_0(libc::O_WRONLY | libc::O_APPEND | libc::O_DIRECT).await, (Some(100), 2));
     }
 }

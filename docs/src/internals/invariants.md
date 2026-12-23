@@ -1016,7 +1016,9 @@ and `create()` stored `append: false` (13 of 300 records survived on a real
 mount beside a tight `ls -l` loop). Remembering the flag from CREATE would
 have been wrong too: `fcntl(F_SETFL)` changes it, and mmap write-back comes
 through any writable fd with explicit offsets. The WRITE's own flags are
-used now. Reporting the open writer's EOF in `readdirplus` was not enough
+used now, except with `O_DIRECT`: 4 MiB direct appends reach the daemon as
+four concurrent WRITEs, and moving each to the end of file in arrival order
+permuted 27 of 40 files on a loaded host. Reporting the open writer's EOF in `readdirplus` was not enough
 for a large directory: a writer that committed and closed between opendir
 and its page left neither handle nor buffer, and 187 of 600
 open/SEEK_END/write/close records were lost beside a listing of 1500 files.

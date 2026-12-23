@@ -84,7 +84,9 @@ Narrative and bug history: `docs/src/internals/invariants.md` § A.8
 - `O_APPEND` is read from each FUSE_WRITE's `flags` (the fd's current
   f_flags; 0 for mmap write-back, which borrows any writable fd), never
   remembered from OPEN/CREATE: such a write goes to the write-side EOF,
-  every other one to the offset it carries.
+  every other one to the offset it carries. Also with `O_DIRECT`: the
+  kernel sends one large direct append as concurrent WRITEs
+  (`FUSE_ASYNC_DIO`), and only their offsets say which piece comes first.
 - `write()` seeds every chunk it must preserve: chunks in the write range,
   the partial tail chunk when writing past EOF (`hole_tail_chunk`), and a
   hole chunk below EOF gets a zero seed (`read_seed_bytes`). "No chunk at
