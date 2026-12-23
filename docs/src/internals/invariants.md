@@ -1022,8 +1022,11 @@ permuted 27 of 40 files on a loaded host. Reporting the open writer's EOF in `re
 for a large directory: a writer that committed and closed between opendir
 and its page left neither handle nor buffer, and 187 of 600
 open/SEEK_END/write/close records were lost beside a listing of 1500 files.
-Hence `recent_writes` and the nodeid-0 entries. `lookup` had the same
-window when a commit retired during its fetch.
+Hence `recent_writes` and the nodeid-0 entries. It also needs every name
+that got another file (mknod, link) and the new names below a renamed
+directory: an old listing gave those the size of the deleted file, or of
+the file before its last append. `lookup` had the same window when a
+commit retired during its fetch.
 
 ## Archive
 

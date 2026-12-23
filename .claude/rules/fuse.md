@@ -67,13 +67,15 @@ Narrative and bug history: `docs/src/internals/invariants.md` § A.8
   `visible_size` alone misses a commit that has retired. Otherwise (an idle
   writer loses its lease after 120 s, then another client may write)
   lookup takes max(buffered end read BEFORE the cache/fetch, manager
-  size), and readdirplus, which must not send an RPC
-  per entry, keeps the listing's size, except for a file written since the
-  listing was requested (`written_since`: a writable handle, or a writer
-  closed, a truncate or a rename onto the path in `recent_writes`) and for
-  every file of a listing older than `RECENT_WRITES_KEEP` (60 s): those get
-  no attributes (`attr.ino` = nodeid 0, no `add_ref`; `inode` = d_ino
-  stays), so the kernel sends LOOKUP when it needs them.
+  size), and readdirplus, which must not send an RPC per entry, keeps the
+  listing's size, except for a file written since the listing was requested
+  (`written_since`: a writable handle, or in `recent_writes` a writer
+  closed, a truncate, or a create, mknod, link or rename at that name,
+  recorded whatever the RPC returned; a directory rename adds the entries
+  below it under their new names) and for every file of a listing older
+  than `RECENT_WRITES_KEEP` (60 s): those get no attributes (`attr.ino` =
+  nodeid 0, no `add_ref`; `inode` = d_ino stays), so the kernel sends
+  LOOKUP when it needs them.
 
 ## Writes
 

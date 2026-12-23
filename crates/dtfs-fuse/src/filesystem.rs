@@ -969,9 +969,10 @@ pub struct DtfsFilesystem {
     metadata_ttl: Duration,
     /// Open file handles: fh -> OpenFile.
     open_files: DashMap<u64, OpenFile>,
-    /// path -> when this mount last closed a writer of it, truncated it or
-    /// renamed another file onto it (`written_since`); swept after
-    /// `RECENT_WRITES_KEEP`.
+    /// path -> when this mount last closed a writer of it, truncated it, or
+    /// created, linked or renamed a file at that name (`written_since`; also
+    /// after a failed request, it may have been applied); swept after
+    /// `RECENT_WRITES_KEEP`. A directory rename adds the new names.
     recent_writes: DashMap<String, Instant>,
     /// Next file handle counter.
     next_fh: AtomicU64,
@@ -3449,11 +3450,10 @@ impl DtfsFilesystem {
         &self,
         path: &str,
     ) -> Result<dtfs_proto::dtfs::manager::CreateFileResponse> {
-        let response = self
-            .client
-            .create_file(path, self.config.client.create_volume())
-            .await
-            .with_context(|| format!("create_file failed for {path}"))?;
+        let response = self.client.create_file(path, self.config.client.create_volume()).await;
+        // An older listing may have a deleted file's size under this name.
+        self.recent_writes.insert(path.to_string(), Instant::now());
+        let response = response.with_context(|| format!("create_file failed for {path}"))?;
 
         if !response.success {
             bail!("manager rejected file creation for {path}");
@@ -3846,8 +3846,19 @@ impl DtfsFilesystem {
     }
 
     async fn rename_inner(&self, from: &str, to: &str) -> Result<()> {
-        self.client.rename_file(from, to).await
-            .with_context(|| format!("rename {from} -> {to}"))?;
+        let res = self.client.rename_file(from, to).await;
+        // An older listing has the replaced file's size under `to`, and
+        // (directory rename) is read on under the new names below it.
+        let below: Vec<(String, Instant)> = self
+            .recent_writes
+            .iter()
+            .filter_map(|e| Some((rekey_path(e.key(), from, to)?, *e.value())))
+            .collect();
+        for (p, at) in below {
+            self.recent_writes.insert(p, at);
+        }
+        self.recent_writes.insert(to.to_string(), Instant::now());
+        res.with_context(|| format!("rename {from} -> {to}"))?;
         // Invalidate the cache for the exact paths and (directory rename)
         // everything below either prefix.
         self.metadata_cache
@@ -3858,8 +3869,6 @@ impl DtfsFilesystem {
         self.detach_handles(to);
         // Move unflushed bytes with the file (a.part -> a keeps its data).
         self.write_buffer.rename(from, to);
-        // An older listing has the replaced file's size under `to`.
-        self.recent_writes.insert(to.to_string(), Instant::now());
         // Re-key open files at or below the old path.
         for mut entry in self.open_files.iter_mut() {
             if let Some(np) = rekey_path(&entry.value().path, from, to) {
@@ -3897,8 +3906,10 @@ impl DtfsFilesystem {
 
     /// F-036 — create a hard link from src to dst.
     pub async fn link(&self, src: &str, dst: &str) -> Result<FileAttr> {
-        self.client.link_file(src, dst).await
-            .with_context(|| format!("link {src} -> {dst}"))?;
+        let res = self.client.link_file(src, dst).await;
+        // As in create_entry.
+        self.recent_writes.insert(dst.to_string(), Instant::now());
+        res.with_context(|| format!("link {src} -> {dst}"))?;
         let fetch = self.commit_tracker.begin_fetch(dst);
         let locs = self.fetch_file_attrs(dst).await?;
         let attr = file_attr_from_locations(&locs);
@@ -9708,6 +9719,33 @@ pub(crate) mod async_commit_fs_tests {
         open_sized(&fs, "/f", OpenFlags::ReadWrite, Some(1000));
         fs.stale_if_maybe_applied("/f", &anyhow::anyhow!("SetFileSize failed: SetFileSize: '/f' not found"));
         assert_eq!(fs.writer_eof("/f"), Some(1000));
+    }
+
+    /// Every way a listed name gets another size with no writable handle left
+    /// on it. Recorded whatever the manager answered: an error can hide an
+    /// applied request (here none is applied, there is no manager).
+    #[tokio::test]
+    async fn written_since_has_names_truncated_created_linked_or_renamed() {
+        let fs = fs(false);
+        let cs = fs.write_buffer.chunk_size() as u64;
+        *fs.locations_fetch_hook.lock().unwrap() = Some(Box::new(move |_| holes("", 100, cs)));
+        let before = Instant::now();
+        let has = |p: &str| fs.written_since(before).unwrap().contains(p);
+        assert!(fs.truncate("/t", None, 0).await.is_err());
+        assert!(has("/t"), "truncate");
+        assert!(fs.create_entry("/c").await.is_err());
+        assert!(has("/c"), "create, mknod");
+        assert!(fs.link("/src", "/l").await.is_err());
+        assert!(has("/l"), "link");
+        let w = open_sized(&fs, "/d/x", OpenFlags::ReadWrite, Some(100));
+        fs.release(w).await.unwrap();
+        let closed = Instant::now();
+        assert!(fs.rename("/d", "/e").await.is_err());
+        assert!(has("/e"), "rename onto the name");
+        assert!(has("/e/x"), "file closed below a directory renamed since");
+        assert!(!has("/src"), "a link leaves its source alone");
+        let later = fs.written_since(closed).unwrap();
+        assert!(later.contains("/e") && !later.contains("/e/x"), "a listing taken after the close has its size");
     }
 
     /// Only paths kept long enough for a trusted listing to ask for them.
