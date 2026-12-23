@@ -50,7 +50,7 @@ impl DataService for MockData {
         Err(Status::unimplemented(""))
     }
     async fn get_disk_status(&self, _: Request<DiskStatusRequest>) -> Result<Response<DiskStatusResponse>, Status> {
-        Err(Status::unimplemented(""))
+        Ok(Response::new(DiskStatusResponse { hostname: "data01".into(), disks: vec![] }))
     }
     async fn report_stats(&self, _: Request<StatsRequest>) -> Result<Response<StatsResponse>, Status> {
         Err(Status::unimplemented(""))

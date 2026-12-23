@@ -148,9 +148,8 @@ still names the old id. `dtfs-install.sh --reconfigure` without `--hostname`
 takes `hostname -f` and can cause this by accident.
 
 - The bytes stay. The orphan reaper keeps a chunk that files use and that has
-  no other verified copy, and it does not sweep two entries that share an
-  address or a disk uuid (warn line `two data node entries look like one
-  machine`).
+  no other verified copy, and it does not sweep two entries that share a disk
+  uuid (warn line `two data node entries look like one machine`).
 - The files recorded on the old id are unavailable (`Input/output error`) as
   soon as the old address does not answer any more. If the node kept its
   address they stay readable, but the old entry turns `Down`: its copies no
@@ -166,16 +165,22 @@ Fix:
 2. Stop `dtfs-data`, set `node.hostname` (and the address, if it changed) back,
    start it. The old entry turns `Healthy` and the old files are back.
 3. Delete the files from step 1 in DTFS and copy them back in.
-4. Remove the entry of the new name with `dtfs-cli decommission`; until then
-   the reaper sweeps neither entry. A `409` means a file from step 1 is left.
+4. Remove the entry of the new name; until then the reaper sweeps neither entry.
+   `decommission` can answer `409` although every file from step 1 is gone: while
+   the old entry was `Down`, repair may have recorded copies of old files on the
+   new id too. Wait until the new name is `Down` and run
+   `dtfs-cli nodes remove-dead <new-id> --dry-run`. `data_loss_candidates` must
+   be 0; if not, a file from step 1 is left (the output names some). Then run it
+   with `--operator-id <who>` and **without** `--accept-data-loss`.
 
 ### An address that is used again
 
 As long as a dead node is registered, a replacement with a new hostname on the
 same IP and port shares its address. New commits are recorded on the entry
-that is alive, and the orphan reaper sweeps neither entry, so deleted files free
-no space on the replacement. Remove the dead entry (`remove-dead`, below) before
-the replacement starts on that address.
+that is alive. The orphan reaper asks the machine for its hostname: it sweeps
+the replacement under its own name and leaves the dead entry out, so deleted
+files free space on the replacement as usual. Remove the dead entry
+(`remove-dead`, below) as soon as its rows are no longer needed.
 
 ## Remove a data node
 

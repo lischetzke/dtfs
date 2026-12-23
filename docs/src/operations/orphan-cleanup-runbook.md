@@ -38,22 +38,30 @@ are checked again before every delete; a sweep stopped there reports
 
 **A chunk that files still use** but that no row records on this node is
 deleted only when another node has a recorded copy that is live (node not
-Down, Failed, Maintenance or Quarantined, disk not failed) and that copy just
-passed `VerifyChunk`. Otherwise it stays, whatever its age, and is counted
-as `kept_referenced` (column KEPT in `dtfs-cli scrub orphans-status`, "Kept"
-on the dashboard), with one warn line and one `orphan.kept_referenced` audit
-entry per node and sweep. It is neither a candidate nor waiting. A dry run
-judges by the rows alone and does not verify copies. A count that stays above
-0 usually means the data node runs under a new hostname: see
-[A data node under a new hostname](../deployment/decommission-replace.md#a-data-node-under-a-new-hostname).
+Down, Failed, Maintenance or Quarantined, disk not failed), that node answers
+under its own hostname, and the copy just passed `VerifyChunk`. Otherwise it
+stays, whatever its age, and is counted as `kept_referenced` (column KEPT in
+`dtfs-cli scrub orphans-status`, "Kept" on the dashboard), with one warn line
+and one `orphan.kept_referenced` audit entry per node and sweep. It is neither
+a candidate nor waiting. A dry run judges by the rows alone and does not verify
+copies. Usual causes:
+
+- The node with the other copy is down, in maintenance or does not answer. The
+  count falls again once it is back.
+- Nearly all listed chunks are kept: the data node runs under a new hostname,
+  see
+  [A data node under a new hostname](../deployment/decommission-replace.md#a-data-node-under-a-new-hostname).
 
 **A whole node** is not swept, and its `error` in the run record says why:
 
 | `error` | Meaning |
 |---|---|
-| `not swept: node is Down` / `Failed` | What answers on its address may be another machine. |
-| `not swept: no heartbeat for N minutes` | The same for a node in Maintenance, Draining or Quarantined (limit 10 minutes). Quarantined nodes that send heartbeats are swept. |
-| `not swept: shares gRPC address ... with data node X` or `shares disk uuid ...` | Two registry entries look like one machine. Neither is swept until one of them is gone; one warn line per pair and sweep names both. If the disks moved to a new hostname, give the node its old hostname back. If the old machine is gone, remove its entry. If two real machines have a cloned disk, delete `<mount>/.dtfs-disk-uuid` on one of them and restart its `dtfs-data`; it writes a new one. |
+| `not swept: node is Down` / `Failed` | It is swept again once it sends heartbeats. |
+| `not swept: <address> leads to data node "X"` | The machine on the entry's address runs under another hostname: the entry's own node is gone or was renamed. X is swept under its own entry. If the old machine is gone, remove its entry. |
+| `not swept: GetDiskStatus from <address>: ...` | The node did not say who it is: unreachable, or a TLS or shared secret mismatch. |
+| `not swept: shares disk uuid ... with data node X` | Two registry entries for the same disks. Neither is swept until one of them is gone; one warn line per pair and sweep names both. If the disks moved to a new hostname, give the node its old hostname back. If two real machines have a cloned disk, delete `<mount>/.dtfs-disk-uuid` on one of them and restart its `dtfs-data`; it writes a new one. |
+
+The gauge `orphan_reap_nodes_not_swept` counts these nodes and failed listings.
 
 **Not protected:** the reaper trusts the metadata. If the managers run on
 metadata restored from an older backup, chunks written after that backup are

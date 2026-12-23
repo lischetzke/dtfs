@@ -23,6 +23,8 @@ const NONE: [&str; 0] = [];
 #[derive(Clone, Default)]
 struct Machine {
     addr: String,
+    /// Hostname the data node runs under; empty = GetDiskStatus fails.
+    name: Arc<parking_lot::Mutex<String>>,
     /// chunk -> (`.dat` mtime, disk)
     chunks: Arc<parking_lot::Mutex<BTreeMap<String, (u64, u32)>>>,
     /// Chunks whose bytes no longer hash to their id.
@@ -78,7 +80,11 @@ impl DataService for Machine {
         Ok(Response::new(VerifyChunkResponse { valid, error: String::new() }))
     }
     async fn get_disk_status(&self, _: Request<DiskStatusRequest>) -> Result<Response<DiskStatusResponse>, Status> {
-        Err(Status::unimplemented(""))
+        let hostname = self.name.lock().clone();
+        if hostname.is_empty() {
+            return Err(Status::unavailable("no answer"));
+        }
+        Ok(Response::new(DiskStatusResponse { hostname, disks: vec![] }))
     }
     async fn report_stats(&self, _: Request<StatsRequest>) -> Result<Response<StatsResponse>, Status> {
         Err(Status::unimplemented(""))
@@ -106,10 +112,10 @@ impl DataService for Machine {
 }
 
 impl Machine {
-    async fn start() -> Self {
+    async fn start(name: &str) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap().to_string();
-        let m = Machine { addr, ..Default::default() };
+        let m = Machine { addr, name: Arc::new(parking_lot::Mutex::new(name.into())), ..Default::default() };
         tokio::spawn(
             tonic::transport::Server::builder()
                 .add_service(DataServiceServer::new(m.clone()))
@@ -119,8 +125,8 @@ impl Machine {
     }
 
     /// A machine that holds `chunks` on disk 0, all past the grace.
-    async fn with(chunks: &[&str]) -> Self {
-        let m = Self::start().await;
+    async fn with(name: &str, chunks: &[&str]) -> Self {
+        let m = Self::start(name).await;
         for c in chunks {
             m.put(c, old(), 0);
         }
@@ -232,7 +238,7 @@ async fn renamed_node_keeps_the_only_copies() {
     let rows: Vec<(&str, &[(u64, u32)])> = on_disk.iter().map(|c| (*c, &[(10, 0)][..])).collect();
     let movie = file("/movie", &rows);
     on_disk.push("gone");
-    let m = Machine::with(&on_disk).await;
+    let m = Machine::with("new-name", &on_disk).await;
     let h = cluster(
         vec![(10, node("old-name", DEAD_ADDR, Down, &[""])), (20, node("new-name", &m.addr, Healthy, &[""]))],
         vec![movie],
@@ -251,7 +257,7 @@ async fn renamed_node_keeps_the_only_copies() {
 /// while the old one is not marked Down yet. Neither is swept.
 #[tokio::test]
 async fn nodes_sharing_a_disk_uuid_are_not_swept() {
-    let m = Machine::with(&["c1", "gone"]).await;
+    let m = Machine::with("new-name", &["c1", "gone"]).await;
     let h = cluster(
         vec![
             (10, node("old-name", DEAD_ADDR, Healthy, &["u0", "u1"])),
@@ -268,74 +274,99 @@ async fn nodes_sharing_a_disk_uuid_are_not_swept() {
 
 /// A dead node is still registered while its replacement (new hostname, new
 /// disks) answers on the same address. The old entry's sweep must neither
-/// delete the replacement's chunks nor turn the dead entry into a live one.
+/// delete the replacement's chunks nor turn the dead entry into a live one,
+/// and the replacement itself is swept like any other node.
 #[tokio::test]
-async fn replacement_on_the_same_address_is_left_alone() {
-    let m = Machine::with(&["cnew"]).await;
-    let with_scheme = format!("http://{}", m.addr);
+async fn a_replacement_on_the_same_address_is_swept_under_its_own_name_only() {
     let lost: Vec<String> = (0..9).map(|i| format!("cold{i}")).collect();
-    let lost: Vec<(&str, &[(u64, u32)])> = lost.iter().map(|c| (c.as_str(), &[(10, 0)][..])).collect();
-    for old_health in [Down, Failed, Healthy, Quarantined] {
+    let mut rows: Vec<(&str, &[(u64, u32)])> = lost.iter().map(|c| (c.as_str(), &[(10, 0)][..])).collect();
+    // On the replacement's disk, but recorded on the dead entry only.
+    rows.push(("misfiled", &[(10, 0)]));
+    for old_health in [Down, Failed, Healthy, Draining, Quarantined] {
+        let m = Machine::with("replacement", &["cnew", "gone", "misfiled"]).await;
+        let with_scheme = format!("http://{}", m.addr);
         let h = cluster(
             vec![(10, node("dead", &with_scheme, old_health, &["u0"])), (20, node("replacement", &m.addr, Healthy, &["u1"]))],
-            vec![file("/new", &[("cnew", &[(20, 0)])]), file("/old", &lost)],
+            vec![file("/new", &[("cnew", &[(20, 0)])]), file("/old", &rows)],
         )
         .await;
         let rec = sweep(&h, false).await;
-        assert_eq!(m.holds(), ["cnew"], "{old_health:?}: a chunk recorded on the live node was reaped");
+        assert_eq!(m.holds(), ["cnew", "misfiled"], "{old_health:?}: files use these two, nothing uses \"gone\"");
         assert_eq!(h.state.sm_data.read().await.nodes[&10].health, old_health, "the old entry's health changed");
-        let shared = format!("not swept: shares gRPC address {} with data node", m.addr);
-        assert_eq!(node_error(&rec, 10), format!("{shared} replacement (20)"));
-        assert_eq!(node_error(&rec, 20), format!("{shared} dead (10)"));
+        let why = match old_health {
+            Down | Failed => format!("not swept: node is {old_health:?}"),
+            _ => format!("not swept: {with_scheme} leads to data node \"replacement\""),
+        };
+        assert_eq!(node_error(&rec, 10), why);
+        assert_eq!((node_error(&rec, 20), counts(&rec, 20)), ("", (1, 1, 1)), "{old_health:?}");
     }
 }
 
-/// Maintenance, Draining and Quarantined never turn Down. A stale entry in
-/// such a state whose old address leads to the replacement, known under
-/// another address and with other disks, would see the replacement's own
-/// copies verify themselves. Only its missing heartbeats give it away.
+/// An entry whose data node is gone, but whose old address leads to a machine
+/// known under another name, address and other disks. Nothing in the state
+/// connects the two, and a recent heartbeat proves nothing: only the hostname
+/// the machine answers with does. Neither may that machine be swept as the old
+/// entry, nor may its copy vouch for deleting itself.
 #[tokio::test]
-async fn a_silent_entry_is_not_swept_whatever_its_state() {
-    let minutes_ago = |m: u64| now_millis() - m * 60_000;
-    for health in [Maintenance, Draining, Quarantined] {
-        let m = Machine::with(&["cnew"]).await;
-        let mut stale = node("dead", &m.addr.replace("127.0.0.1", "localhost"), health, &["u0"]);
-        stale.last_seen_ms = minutes_ago(11);
-        let mut new = node("replacement", &m.addr, Healthy, &["u1"]);
-        new.last_seen_ms = minutes_ago(0);
-        let h = cluster(vec![(10, stale), (20, new)], vec![file("/new", &[("cnew", &[(20, 0)])])]).await;
+async fn an_entry_whose_address_leads_to_another_machine_counts_for_nothing() {
+    for health in [Healthy, Suspect, Maintenance, Draining, Quarantined] {
+        // One chunk recorded on each entry; the machine has both.
+        let m = Machine::with("new-name", &["cnew", "cold"]).await;
+        let mut stale = node("old-name", &m.addr.replace("127.0.0.1", "localhost"), health, &["u0"]);
+        stale.last_seen_ms = now_millis() - 60_000;
+        let h = cluster(
+            vec![(10, stale), (20, node("new-name", &m.addr, Healthy, &["u1"]))],
+            vec![file("/new", &[("cnew", &[(20, 0)])]), file("/old", &[("cold", &[(10, 0)])])],
+        )
+        .await;
         let rec = sweep(&h, false).await;
-        assert_eq!(m.holds(), ["cnew"], "{health:?}: the replacement's only copy was reaped");
-        assert_eq!(node_error(&rec, 10), "not swept: no heartbeat for 11 minutes");
-        assert_eq!(node_error(&rec, 20), "");
+        assert_eq!(m.holds(), ["cnew", "cold"], "{health:?}: an only copy verified itself and was reaped");
+        assert_eq!(*m.verified.lock(), NONE, "{health:?}: the wrong machine was asked to verify");
+        let why = node_error(&rec, 10);
+        assert!(why.starts_with("not swept: ") && why.ends_with("leads to data node \"new-name\""), "{why}");
+        assert_eq!((node_error(&rec, 20), counts(&rec, 20)), ("", (0, 0, 1)), "{health:?}");
     }
-    // In the same states, but heard from: swept as ever.
+}
+
+/// Maintenance, Draining and Quarantined never turn Down, however long the
+/// node is silent. The machine that answers under the right name is swept.
+#[tokio::test]
+async fn a_node_that_answers_under_its_name_is_swept_whatever_its_state() {
     for health in [Maintenance, Draining, Quarantined] {
-        let m = Machine::with(&["gone"]).await;
+        let m = Machine::with("n", &["gone"]).await;
         let mut n = node("n", &m.addr, health, &["u0"]);
-        n.last_seen_ms = minutes_ago(9);
+        n.last_seen_ms = now_millis() - 11 * 60_000;
         let h = cluster(vec![(10, n)], vec![file("/f", &[("x", &[(7, 0)])])]).await;
         sweep(&h, false).await;
         assert_eq!(m.holds(), NONE, "{health:?}");
     }
 }
 
-/// A listing takes minutes on a big node. When the entry went dead or got a
-/// second name meanwhile, the listing is not acted on.
+/// No name, no sweep.
+#[tokio::test]
+async fn a_node_that_does_not_name_itself_is_not_swept() {
+    let m = Machine::with("", &["gone"]).await;
+    let h = cluster(vec![(10, node("n", &m.addr, Healthy, &["u0"]))], vec![file("/f", &[("x", &[(7, 0)])])]).await;
+    let rec = sweep(&h, false).await;
+    assert_eq!(m.holds(), ["gone"]);
+    assert!(node_error(&rec, 10).starts_with("not swept: GetDiskStatus "), "{}", node_error(&rec, 10));
+}
+
+/// A listing takes minutes on a big node. When the entry went dead or another
+/// machine took its address meanwhile, the listing is not acted on.
 #[tokio::test]
 async fn node_replaced_during_its_listing_is_left_alone() {
     let lost: Vec<String> = (0..9).map(|i| format!("cold{i}")).collect();
     let lost: Vec<(&str, &[(u64, u32)])> = lost.iter().map(|c| (c.as_str(), &[(10, 0)][..])).collect();
     for replaced in [true, false] {
-        let m = Machine::with(&["gone"]).await;
+        let m = Machine::with("old", &["gone"]).await;
         let h = cluster(vec![(10, node("old", &m.addr, Healthy, &["u0"]))], vec![file("/old", &lost)]).await;
-        let (sm, addr) = (h.state.sm_data.clone(), m.addr.clone());
+        let (sm, name) = (h.state.sm_data.clone(), m.name.clone());
         *m.during_list.lock() = Some(Box::pin(async move {
-            let mut sm = sm.write().await;
             if replaced {
-                sm.nodes.insert(20, node("new", &addr, Healthy, &["u1"]));
+                *name.lock() = "new".into();
             } else {
-                sm.nodes.get_mut(&10).unwrap().health = Down;
+                sm.write().await.nodes.get_mut(&10).unwrap().health = Down;
             }
         }));
         let rec = sweep(&h, false).await;
@@ -351,7 +382,7 @@ async fn node_replaced_during_its_listing_is_left_alone() {
 #[tokio::test]
 async fn nodes_that_share_nothing_are_both_swept() {
     for (ua, ub) in [("", ""), ("u0", "u1")] {
-        let (a, b) = (Machine::with(&["ca", "gone"]).await, Machine::with(&["cb", "gone"]).await);
+        let (a, b) = (Machine::with("a", &["ca", "gone"]).await, Machine::with("b", &["cb", "gone"]).await);
         let h = cluster(
             vec![(10, node("a", &a.addr, Healthy, &[ua])), (20, node("b", &b.addr, Healthy, &[ub]))],
             vec![file("/f", &[("ca", &[(10, 0)]), ("cb", &[(20, 0)])])],
@@ -367,7 +398,7 @@ async fn nodes_that_share_nothing_are_both_swept() {
 #[tokio::test]
 async fn down_and_failed_nodes_are_not_swept_quarantined_ones_are() {
     for (health, swept) in [(Down, false), (Failed, false), (Quarantined, true), (Suspect, true)] {
-        let m = Machine::with(&["gone"]).await;
+        let m = Machine::with("n", &["gone"]).await;
         let h = cluster(
             vec![(10, node("n", &m.addr, health, &[""])), (20, node("other", DEAD_ADDR, Healthy, &[""]))],
             vec![file("/f", &[("c1", &[(20, 0)])])],
@@ -382,7 +413,7 @@ async fn down_and_failed_nodes_are_not_swept_quarantined_ones_are() {
 
 /// Node 20 holds an unrecorded copy of `c1`; the row names (30, 1).
 async fn leftover(survivor: &Machine, prepare: impl FnOnce(&mut NodeInfo)) -> (Harness, Machine) {
-    let left = Machine::with(&["c1"]).await;
+    let left = Machine::with("left", &["c1"]).await;
     let mut s = node("survivor", &survivor.addr, Healthy, &["", ""]);
     prepare(&mut s);
     let h = cluster(
@@ -395,7 +426,7 @@ async fn leftover(survivor: &Machine, prepare: impl FnOnce(&mut NodeInfo)) -> (H
 }
 
 async fn survivor_with(chunk: &str, disk: u32) -> Machine {
-    let m = Machine::start().await;
+    let m = Machine::start("survivor").await;
     m.put(chunk, old(), disk);
     m
 }
@@ -441,7 +472,9 @@ async fn leftover_without_a_verified_other_copy_is_kept() {
     let silent = survivor_with("c1", 1).await;
     silent.verify_fails.store(true, std::sync::atomic::Ordering::Relaxed);
     let wrong_disk = survivor_with("c1", 0).await;
-    for (what, m) in [("rotten", &rotten), ("no answer", &silent), ("wrong disk", &wrong_disk)] {
+    let nameless = survivor_with("c1", 1).await;
+    nameless.name.lock().clear();
+    for (what, m) in [("rotten", &rotten), ("no answer", &silent), ("wrong disk", &wrong_disk), ("no name", &nameless)] {
         let (h, left) = leftover(m, |_| {}).await;
         let rec = sweep(&h, false).await;
         assert_eq!((left.holds(), counts(&rec, 20)), (vec!["c1".to_string()], (0, 0, 1)), "{what}");
@@ -452,7 +485,8 @@ async fn leftover_without_a_verified_other_copy_is_kept() {
 /// Any verified copy is enough; a copy another file records counts too.
 #[tokio::test]
 async fn a_bad_other_copy_does_not_hide_a_good_one() {
-    let (bad, good, left) = (survivor_with("c1", 0).await, survivor_with("c1", 0).await, Machine::with(&["c1"]).await);
+    let (bad, good, left) =
+        (Machine::with("bad", &["c1"]).await, Machine::with("good", &["c1"]).await, Machine::with("left", &["c1"]).await);
     bad.rotten.lock().insert("c1".into());
     let h = cluster(
         vec![
@@ -492,9 +526,9 @@ async fn other_copy_lost_during_its_verify_keeps_the_leftover() {
 /// swept node, not once per chunk. Unreferenced chunks go regardless.
 #[tokio::test]
 async fn a_silent_survivor_is_asked_once() {
-    let survivor = Machine::with(&["c1", "c2", "c3"]).await;
+    let survivor = Machine::with("silent", &["c1", "c2", "c3"]).await;
     survivor.verify_fails.store(true, std::sync::atomic::Ordering::Relaxed);
-    let left = Machine::with(&["a-gone", "c1", "c2", "c3", "z-gone"]).await;
+    let left = Machine::with("left", &["a-gone", "c1", "c2", "c3", "z-gone"]).await;
     let h = cluster(
         vec![(20, node("left", &left.addr, Healthy, &[""])), (30, node("silent", &survivor.addr, Healthy, &[""]))],
         vec![file("/f", &[("c1", &[(30, 0)]), ("c2", &[(30, 0)]), ("c3", &[(30, 0)])])],
@@ -506,12 +540,12 @@ async fn a_silent_survivor_is_asked_once() {
     assert_eq!(counts(&rec, 20), (2, 2, 3));
 }
 
-/// A dry run judges by the rows alone and writes nothing, not even an audit
-/// entry; a chunk that will never be reaped is neither candidate nor waiting.
+/// A dry run judges by the rows alone, deletes nothing and logs no kept
+/// chunks; a chunk that will never be reaped is neither candidate nor waiting.
 #[tokio::test]
 async fn dry_run_counts_only_what_a_run_would_delete() {
-    let survivor = Machine::with(&["other", "young-other"]).await;
-    let left = Machine::with(&["gone", "only", "other"]).await;
+    let survivor = Machine::with("survivor", &["other", "young-other"]).await;
+    let left = Machine::with("left", &["gone", "only", "other"]).await;
     let young = now_millis() - 3_600_000;
     for c in ["young-gone", "young-only", "young-other"] {
         left.put(c, young, 0);
@@ -570,17 +604,17 @@ impl Rng {
     }
 }
 
-/// Four machines, two to six registry entries that may be second names of one
-/// machine (same address, or its disks' uuids under another address), random
-/// health, disk status, rot, chunk ages and rows, hashes shared by two files.
-/// A sweep never removes the last good copy of a referenced chunk, touches
-/// nothing on a machine whose entries are all exempt, and leaves no
-/// unreferenced past-grace chunk on a swept one.
+/// Four machines, two to six registry entries that may lead to one machine
+/// (same or another address, its disks' uuids or others; it runs under the name
+/// of one of them or of none), random health, disk status, rot, chunk ages and
+/// rows, hashes shared by two files. A sweep never removes the last good copy
+/// of a referenced chunk, touches nothing on a machine whose own entry is
+/// exempt, and leaves no unreferenced past-grace chunk on a swept one.
 #[tokio::test]
 async fn property_sweep_keeps_a_good_copy_of_every_referenced_chunk() {
     let mut machines = Vec::new();
     for _ in 0..4 {
-        machines.push(Machine::start().await);
+        machines.push(Machine::start("").await);
     }
     let hashes: Vec<String> = (0..8).map(|i| format!("h{i}")).collect();
     let h = leader_harness().await;
@@ -591,19 +625,15 @@ async fn property_sweep_keeps_a_good_copy_of_every_referenced_chunk() {
         // node id -> the machine its address reaches
         let mut reaches: BTreeMap<u64, usize> = BTreeMap::new();
         let mut nodes = BTreeMap::new();
-        // Either other hardware took over the address, or the same disks are
-        // known under two addresses. Both at once shows only in the missing
-        // heartbeats (`a_silent_entry_is_not_swept_whatever_its_state`).
-        let replaced: Vec<bool> = machines.iter().map(|_| r.next(2) == 0).collect();
         for id in 1..=2 + r.next(5) {
             let m = r.next(4) as usize;
-            let own = [format!("m{m}d0"), format!("m{m}d1")];
-            let other = [format!("n{id}d0"), format!("n{id}d1")];
-            let (addr, uuids) = match (r.next(3), replaced[m]) {
-                (0, true) => (format!("http://{}", machines[m].addr), other),
-                (0, false) if r.next(2) == 0 => (format!("http://127.0.0.1:{id}"), own),
-                (0, false) => (machines[m].addr.replace("127.0.0.1", "localhost"), own),
-                _ => (machines[m].addr.clone(), own),
+            let of = if r.next(3) == 0 { format!("m{m}") } else { format!("n{id}") };
+            let uuids = [format!("{of}d0"), format!("{of}d1")];
+            let addr = match r.next(6) {
+                0 => format!("http://127.0.0.1:{id}"), // nobody there
+                1 => format!("http://{}", machines[m].addr),
+                2 => machines[m].addr.replace("127.0.0.1", "localhost"),
+                _ => machines[m].addr.clone(),
             };
             if !addr.ends_with(&format!(":{id}")) {
                 reaches.insert(id, m);
@@ -620,7 +650,12 @@ async fn property_sweep_keeps_a_good_copy_of_every_referenced_chunk() {
             }
             nodes.insert(id, n);
         }
-        for m in &machines {
+        for (i, m) in machines.iter().enumerate() {
+            let mut ids: Vec<u64> = reaches.iter().filter(|(_, at)| **at == i).map(|(id, _)| *id).collect();
+            if ids.is_empty() || r.next(8) == 0 {
+                ids = vec![99];
+            }
+            *m.name.lock() = format!("n{}", r.pick(&ids));
             m.chunks.lock().clear();
             m.rotten.lock().clear();
             for c in &hashes {
@@ -652,12 +687,11 @@ async fn property_sweep_keeps_a_good_copy_of_every_referenced_chunk() {
         }
 
         // Expectations from the state before the sweep.
-        let same_machine = |a: &NodeInfo, b: &NodeInfo| {
-            let bare = |n: &NodeInfo| n.grpc_addr.replace("http://", "");
-            bare(a) == bare(b) || a.disks.iter().any(|d| b.disks.iter().any(|e| d.uuid == e.uuid))
-        };
+        let same_disk = |a: &NodeInfo, b: &NodeInfo| a.disks.iter().any(|d| b.disks.iter().any(|e| d.uuid == e.uuid));
         let exempt = |id: &u64| {
-            matches!(nodes[id].health, Down | Failed) || nodes.iter().any(|(o, n)| o != id && same_machine(n, &nodes[id]))
+            matches!(nodes[id].health, Down | Failed)
+                || nodes.iter().any(|(o, n)| o != id && same_disk(n, &nodes[id]))
+                || reaches.get(id).is_none_or(|m| *machines[*m].name.lock() != nodes[id].hostname)
         };
         let swept: BTreeMap<usize, u64> = reaches.iter().filter(|(id, _)| !exempt(id)).map(|(id, m)| (*m, *id)).collect();
         exempt_seen += nodes.keys().filter(|id| exempt(id)).count();

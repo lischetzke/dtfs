@@ -1701,7 +1701,7 @@ pub(crate) fn min_maintained_replicas(
     per_chunk.values().map(|s| s.len()).min().unwrap_or(usize::MAX)
 }
 
-pub(crate) fn norm_grpc_addr(a: &str) -> String {
+fn norm_grpc_addr(a: &str) -> String {
     a.trim_start_matches("http://")
         .trim_start_matches("https://")
         .to_string()

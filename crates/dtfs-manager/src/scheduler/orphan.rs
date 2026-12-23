@@ -116,8 +116,9 @@ impl TaskScheduler {
     /// Run the orphan_scrub loop forever. Each tick:
     /// 1. Walk every data node, call `ListChunks`, get the on-disk
     ///    `chunk_id -> .dat mtime` map.
-    ///    A node that is Down, Failed or silent, or whose entry looks like a
-    ///    second name of another one, is left alone (`sweep_address`).
+    ///    A node that is Down or Failed, shares a disk with another entry
+    ///    (`sweep_address`) or does not answer under its own hostname
+    ///    (`answering_address`) is left alone.
     /// 2. Take the chunks no row records on this node
     ///    (`chunk_delocated_on_node`).
     /// 3. Reap each whose durable mtime is at least `grace_secs` old
@@ -209,7 +210,8 @@ impl TaskScheduler {
             mm.orphan_freed_bytes.add(rec.bytes_freed.unwrap_or(0));
         }
         if rec.error.is_none() {
-            let [w, wb, cb] = orphan_gauge_values(&rec);
+            let [w, wb, cb, skipped] = orphan_gauge_values(&rec);
+            crate::mgr_metrics::leader_gauge("orphan_reap_nodes_not_swept", &[]).set(skipped);
             crate::mgr_metrics::leader_gauge("orphan_reap_waiting_chunks", &[]).set(w);
             crate::mgr_metrics::leader_gauge("orphan_reap_waiting_bytes", &[]).set(wb);
             crate::mgr_metrics::leader_gauge("orphan_reap_candidate_bytes", &[]).set(cb);
@@ -284,7 +286,7 @@ impl TaskScheduler {
         {
             anyhow::bail!("sweep skipped: {reason}");
         }
-        warn_same_machine_entries(&self.state_data.read().await.nodes, &data_nodes);
+        warn_same_disk_entries(&self.state_data.read().await.nodes, &data_nodes);
 
         let mut reaped: usize = 0;
         let mut aborted: Option<&'static str> = None;
@@ -311,11 +313,16 @@ impl TaskScheduler {
             let target = sweep_address(&self.state_data.read().await.nodes, *node_id);
             if target.as_ref().is_ok_and(|a| a.is_empty()) { continue; }
             let node_stats = rec.nodes.entry(node_id.to_string()).or_default();
-            let grpc_addr = match target {
+            if let Err(why) = target {
+                debug!(node = %node_id, %why, "orphan_scrub: node skipped");
+                node_stats.error = Some(why);
+                continue;
+            }
+            let grpc_addr = match self.answering_address(*node_id).await {
                 Ok(addr) => addr,
-                Err(why) => {
-                    debug!(node = %node_id, %why, "orphan_scrub: node skipped");
-                    node_stats.error = Some(why);
+                Err(e) => {
+                    warn!(node = %node_id, error = %e, "orphan reaper: node not swept");
+                    node_stats.error = Some(format!("not swept: {e}"));
                     continue;
                 }
             };
@@ -354,14 +361,17 @@ impl TaskScheduler {
             // this node's view from the CURRENT state machine before any
             // reap decision, so a replica registered or removed meanwhile is
             // judged on fresh state.
+            let answering = self.answering_address(*node_id).await.map_err(|e| format!("not swept: {e}"));
             let (view, target) = {
                 let sm = self.state_data.read().await;
-                (NodeReapView::from_files(&sm.files, *node_id), sweep_address(&sm.nodes, *node_id))
+                (NodeReapView::from_files(&sm.files, *node_id), sweep_address(&sm.nodes, *node_id).and(answering))
             };
             // Went Down, was replaced or changed its address meanwhile: the
             // listing may be another machine's.
             if target.as_ref() != Ok(&grpc_addr) {
-                node_stats.error = Some(target.err().unwrap_or_else(|| "not swept: address changed during the listing".into()));
+                let why = target.err().unwrap_or_else(|| "not swept: address changed during the listing".into());
+                warn!(node = %node_id, %why, "orphan reaper: listing discarded");
+                node_stats.error = Some(why);
                 node_stats.waiting_bytes = None;
                 node_stats.candidate_bytes = None;
                 continue;
@@ -473,7 +483,7 @@ impl TaskScheduler {
             // the reported disk_id so only that disk's copy is touched.
             let mut unrecorded: Vec<(&String, &(u64, Option<u32>, Option<u64>))> =
                 on_disk.iter().filter(|(cid, _)| orphan_reap_candidate(&view, cid)).collect();
-            // Nodes whose VerifyChunk failed during this node's sweep.
+            // Nodes that failed to answer during this node's sweep.
             let mut no_answer = std::collections::HashSet::new();
             for batch in unrecorded.chunks_mut(REAP_LOOKUP_BATCH) {
                 let others = {
@@ -591,13 +601,14 @@ impl TaskScheduler {
             }
         }
 
-        // A dry run writes nothing: with `audit.replicate_via_raft` an audit
-        // entry is a Raft write.
+        // A dry run verified nothing, its count is no finding.
         for (node_id, n) in rec.nodes.iter().filter(|(_, n)| !dry_run && n.kept_referenced > 0) {
             warn!(
-                node = %node_id, chunks = n.kept_referenced,
+                node = %node_id, chunks = n.kept_referenced, listed = n.listed,
                 "orphan reaper kept chunks that files still use: no row names this node for them \
-                 and no other copy verified. Was this data node renamed?"
+                 and no other copy could be verified. Usual cause: the node with the other copy is \
+                 down, in maintenance or does not answer. If nearly all listed chunks are kept, this \
+                 data node was probably renamed"
             );
             self.audit.log(
                 "scheduler",
@@ -621,13 +632,50 @@ impl TaskScheduler {
         Ok(())
     }
 
+    /// Registered address of data node `node_id`, once the data node that
+    /// answers there has given that entry's hostname (the node id is its
+    /// hash). The address of an entry whose node is gone may lead to another
+    /// machine: swept as that entry, it would lose its own chunks, and asked
+    /// as the holder of another copy, it would vouch with the very bytes about
+    /// to be deleted. Neither health nor the last heartbeat rules that out.
+    async fn answering_address(&self, node_id: u64) -> anyhow::Result<String> {
+        use dtfs_common::crypto::{stamp_data_rpc_auth, DATA_RPC_AUTH_MAC, DATA_RPC_AUTH_TS};
+        let (addr, hostname) = {
+            let sm = self.state_data.read().await;
+            let n = sm.nodes.get(&node_id).ok_or_else(|| anyhow::anyhow!("node is not registered any more"))?;
+            (n.grpc_addr.clone(), n.hostname.clone())
+        };
+        let mut client = self
+            .tls
+            .connect(&normalize_endpoint(&addr))
+            .await
+            .map(DataServiceClient::new)
+            .map_err(|e| anyhow::anyhow!("GetDiskStatus from {addr}: {e:#}"))?;
+        let mut req = tonic::Request::new(dtfs_proto::dtfs::data::DiskStatusRequest {});
+        req.set_timeout(MIGRATION_RPC_TIMEOUT);
+        let secret = self.shared_secret.read().clone();
+        if let Some((ts, mac)) = stamp_data_rpc_auth(&secret, "GetDiskStatus", "") {
+            req.metadata_mut().insert(DATA_RPC_AUTH_TS, ts.parse()?);
+            req.metadata_mut().insert(DATA_RPC_AUTH_MAC, mac.parse()?);
+        }
+        let got = client
+            .get_disk_status(req)
+            .await
+            .map_err(|e| anyhow::anyhow!("GetDiskStatus from {addr}: {e}"))?
+            .into_inner()
+            .hostname;
+        anyhow::ensure!(got == hostname, "{addr} leads to data node {got:?}");
+        Ok(addr)
+    }
+
     /// May the unrecorded copy of `cid` on `node_id` go because one of
-    /// `others` replaces it? True once VerifyChunk has hashed that copy and
-    /// the state, read again afterwards, still counts it and still lets this
-    /// node be swept. Everything unknown or failing is a no. A node that did
-    /// not answer is not asked again (`no_answer`): each try can take
-    /// `MIGRATION_RPC_TIMEOUT`. What remains: that copy is lost between its
-    /// verify and the delete that follows (one state read, one RPC).
+    /// `others` replaces it? True once VerifyChunk has hashed that copy
+    /// on the node the row names (`answering_address`) and the state, read
+    /// again afterwards, still counts it and still lets this node be swept.
+    /// Everything unknown or failing is a no. A node that failed to answer is
+    /// not asked again: each try can take `MIGRATION_RPC_TIMEOUT`. What
+    /// remains: that copy is lost between its verify and the delete that
+    /// follows (one state read, one RPC).
     async fn other_copy_verified(
         &self,
         node_id: u64,
@@ -640,8 +688,11 @@ impl TaskScheduler {
             if no_answer.contains(&o.node_id) {
                 continue;
             }
-            let Some(addr) = self.node_grpc_addr(o.node_id).await else { continue };
-            match self.verify_chunk(&addr, cid, Some(o.disk_id)).await {
+            let valid = match self.answering_address(o.node_id).await {
+                Ok(addr) => self.verify_chunk(&addr, cid, Some(o.disk_id)).await,
+                Err(e) => Err(e),
+            };
+            match valid {
                 Ok(true) => {
                     let sm = self.state_data.read().await;
                     if o.still_counts(&sm, cid) && sweep_address(&sm.nodes, node_id).as_deref() == Ok(grpc_addr) {
@@ -1099,38 +1150,28 @@ pub(crate) fn other_copies<'a>(
     found
 }
 
-/// Another data node entry that is the same machine as `node_id`, as far as
-/// the state can tell: same gRPC address (scheme aside) or a disk with the
-/// same uuid. Returns its id and what they share.
-fn same_machine_entry(
+/// Another data node entry that lists a disk of `node_id`: its id and the
+/// disk's uuid.
+fn same_disk_entry(
     nodes: &std::collections::BTreeMap<u64, dtfs_raft::NodeInfo>,
     node_id: u64,
 ) -> Option<(u64, String)> {
     let n = nodes.get(&node_id)?;
-    let addr = crate::metadata::norm_grpc_addr(&n.grpc_addr);
     nodes
         .iter()
         .filter(|(id, m)| **id != node_id && m.role == NodeRole::Data)
         .find_map(|(id, m)| {
-            if !addr.is_empty() && crate::metadata::norm_grpc_addr(&m.grpc_addr) == addr {
-                return Some((*id, format!("gRPC address {addr}")));
-            }
             let same = n.disks.iter().find(|d| !d.uuid.is_empty() && m.disks.iter().any(|e| e.uuid == d.uuid))?;
-            Some((*id, format!("disk uuid {}", same.uuid)))
+            Some((*id, same.uuid.clone()))
         })
 }
 
-/// Longest time without a heartbeat after which the reaper still trusts that
-/// an entry's address leads to that entry's data node.
-const MAX_NODE_SILENCE_MS: u64 = 10 * 60_000;
-
-/// Address of data node `node_id` if the reaper may sweep it, else why not.
-/// - Two entries for one machine: rows name one id, so a sweep of the other
-///   finds every chunk of the machine unrecorded (or its own rows missing).
-/// - Down/Failed: whatever answers there now may be another machine.
-/// - Silent: the same for Maintenance, Draining and Quarantined, which never
-///   turn Down. If the old address leads to a replacement known under another
-///   one (LAN and VPN), that machine's copies would even verify themselves.
+/// Address of data node `node_id` if the state lets the reaper sweep it, else
+/// why not. Who answers there is asked separately (`answering_address`).
+/// - Two entries for the same disks (a renamed node): rows name one id, so a
+///   sweep of the other finds every chunk unrecorded, and copies would go that
+///   count again once the node has its old name back.
+/// - Down/Failed: no heartbeats, so it waits until it is back.
 fn sweep_address(
     nodes: &std::collections::BTreeMap<u64, dtfs_raft::NodeInfo>,
     node_id: u64,
@@ -1138,29 +1179,24 @@ fn sweep_address(
     let Some(n) = nodes.get(&node_id) else {
         return Err("not swept: node is not registered any more".into());
     };
-    if let Some((other, shared)) = same_machine_entry(nodes, node_id) {
-        return Err(format!("not swept: shares {shared} with data node {} ({other})", nodes[&other].hostname));
+    if let Some((other, uuid)) = same_disk_entry(nodes, node_id) {
+        return Err(format!("not swept: shares disk uuid {uuid} with data node {} ({other})", nodes[&other].hostname));
     }
     if matches!(n.health, HealthStatus::Down | HealthStatus::Failed) {
         return Err(format!("not swept: node is {:?}", n.health));
-    }
-    let silent_ms = now_millis().saturating_sub(n.last_seen_ms);
-    // 0 = no heartbeat recorded, as in the health monitor.
-    if n.last_seen_ms != 0 && silent_ms > MAX_NODE_SILENCE_MS {
-        return Err(format!("not swept: no heartbeat for {} minutes", silent_ms / 60_000));
     }
     Ok(n.grpc_addr.clone())
 }
 
 /// One warning per pair of entries `sweep_address` refuses as one machine.
-fn warn_same_machine_entries(nodes: &std::collections::BTreeMap<u64, dtfs_raft::NodeInfo>, data_nodes: &[u64]) {
+fn warn_same_disk_entries(nodes: &std::collections::BTreeMap<u64, dtfs_raft::NodeInfo>, data_nodes: &[u64]) {
     let mut seen = std::collections::BTreeSet::new();
     for id in data_nodes {
-        let Some((other, shared)) = same_machine_entry(nodes, *id) else { continue };
+        let Some((other, uuid)) = same_disk_entry(nodes, *id) else { continue };
         if seen.insert((*id.min(&other), *id.max(&other))) {
             warn!(
                 node = id, hostname = %nodes[id].hostname,
-                other_node = other, other_hostname = %nodes[&other].hostname, %shared,
+                other_node = other, other_hostname = %nodes[&other].hostname, disk_uuid = %uuid,
                 "orphan reaper: two data node entries look like one machine, neither is swept. \
                  Disks moved to a new hostname: give the node its old hostname back. \
                  Old machine gone for good: remove its entry (decommission or remove-dead)"
@@ -1175,7 +1211,10 @@ fn warn_same_machine_entries(nodes: &std::collections::BTreeMap<u64, dtfs_raft::
 /// younger than this bound plus the put->commit window (write lease 120 s),
 /// far below the smallest mtime grace (`MANUAL_ORPHAN_GRACE_FLOOR_SECS`, 1 h),
 /// so no sweep inside the bound can find them due. A healthy leader renews
-/// the acknowledgement every heartbeat, idle or not.
+/// the acknowledgement every heartbeat, idle or not. Known limit: the age runs
+/// on the monotonic clock, which stands still while a VM is suspended, the
+/// orphan age on the wall clock. After a suspend longer than the grace a sweep
+/// could start on hours-old state until a peer answers.
 pub(crate) const MAX_QUORUM_ACK_AGE: Duration = Duration::from_secs(60);
 
 /// Per-delete gate of the orphan sweep: leadership a quorum acknowledged
@@ -1288,7 +1327,7 @@ pub struct OrphanNodeStats {
     /// Bytes of the waiting chunks; `None` as for `candidate_bytes`.
     pub waiting_bytes: Option<u64>,
     /// Past-grace chunks that no row records on this node but files still
-    /// use, kept because no other verified copy exists. Not candidates.
+    /// use, kept because no other copy could be verified. Not candidates.
     pub kept_referenced: usize,
     pub reaped: usize,
     pub delete_failed: usize,
@@ -1304,7 +1343,8 @@ impl OrphanNodeStats {
         self.candidate_bytes = self.candidate_bytes.zip(size).map(|(a, s)| a.saturating_add(s));
     }
 
-    /// Count an unreferenced chunk still inside the grace.
+    /// Count a chunk still inside the grace that no file references or that
+    /// has another recorded copy.
     pub(crate) fn count_waiting(&mut self, size: Option<u64>) {
         self.waiting += 1;
         self.waiting_bytes = self.waiting_bytes.zip(size).map(|(a, s)| a.saturating_add(s));
@@ -1316,11 +1356,13 @@ fn sum_known(mut v: impl Iterator<Item = Option<u64>>) -> Option<u64> {
     v.try_fold(0u64, |acc, x| x.map(|x| acc.saturating_add(x)))
 }
 
-/// Gauge values `[waiting chunks, waiting bytes, candidate bytes]` of a run;
-/// bytes the record could not total (`None`, an unknown size) read as 0.
-fn orphan_gauge_values(rec: &OrphanRunRecord) -> [i64; 3] {
+/// Gauge values `[waiting chunks, waiting bytes, candidate bytes, nodes not
+/// swept]` of a run; bytes the record could not total (`None`, an unknown size
+/// or a node that was not swept) read as 0.
+fn orphan_gauge_values(rec: &OrphanRunRecord) -> [i64; 4] {
     let i = |v: u64| i64::try_from(v).unwrap_or(i64::MAX);
-    [i(rec.waiting as u64), i(rec.waiting_bytes.unwrap_or(0)), i(rec.candidate_bytes.unwrap_or(0))]
+    let not_swept = rec.nodes.values().filter(|n| n.error.is_some()).count() as i64;
+    [i(rec.waiting as u64), i(rec.waiting_bytes.unwrap_or(0)), i(rec.candidate_bytes.unwrap_or(0)), not_swept]
 }
 
 /// One orphan reap, as shown by `GET /api/v1/scrub/orphans`.
@@ -1837,11 +1879,15 @@ mod sched_audit_orphan_tests {
 
     #[test]
     fn orphan_gauge_values_follow_the_record() {
-        let rec = OrphanRunRecord { waiting: 3, waiting_bytes: Some(30), candidate_bytes: Some(7), ..Default::default() };
-        assert_eq!(orphan_gauge_values(&rec), [3, 30, 7]);
-        // Unknown byte totals read as 0, not as a stale or huge value.
-        let rec = OrphanRunRecord { waiting: 2, waiting_bytes: None, candidate_bytes: None, ..Default::default() };
-        assert_eq!(orphan_gauge_values(&rec), [2, 0, 0]);
+        let mut rec = OrphanRunRecord { waiting: 3, waiting_bytes: Some(30), candidate_bytes: Some(7), ..Default::default() };
+        rec.nodes.insert("1".into(), OrphanNodeStats::default());
+        assert_eq!(orphan_gauge_values(&rec), [3, 30, 7, 0]);
+        // Unknown byte totals read as 0, not as a stale or huge value; a node
+        // that was not swept shows.
+        let mut rec = OrphanRunRecord { waiting: 2, waiting_bytes: None, candidate_bytes: None, ..Default::default() };
+        rec.nodes.insert("1".into(), OrphanNodeStats { error: Some("not swept: ".into()), ..Default::default() });
+        rec.nodes.insert("2".into(), OrphanNodeStats::default());
+        assert_eq!(orphan_gauge_values(&rec), [2, 0, 0, 1]);
         assert_eq!(orphan_gauge_values(&OrphanRunRecord { waiting_bytes: Some(u64::MAX), ..Default::default() })[1], i64::MAX);
     }
 

@@ -445,12 +445,16 @@ same way, and the dead entry turned from Down into Quarantined because its
 own chunks were missing from the listing. Now a referenced chunk goes only
 after another survivor copy answered `VerifyChunk`, with the state re-read
 after the hash run and right before the delete (`other_copy_verified`);
-`sweep_address` leaves out Down/Failed nodes, entries that share an address or
-a disk uuid, and nodes silent for 10 minutes. The silence rule is there
-because Maintenance, Draining and Quarantined never turn Down: a stale entry
-whose old address (LAN) leads to a replacement registered under another one
-(VPN) shares nothing visible, and the replacement's own rows and bytes would
-have vouched for deleting those same bytes. `node_id_from_grpc_addr` took the
+`sweep_address` leaves out Down/Failed nodes and entries that share a disk
+uuid. Before a node is swept (and again after its listing), and before a node
+verifies another copy, `answering_address` asks the machine for its hostname
+(`GetDiskStatus`), which must be the entry's. Nothing in the state replaces
+that: a stale entry whose old address (LAN) leads to a renamed or replaced
+machine registered under another one (VPN) shares nothing visible with it, is
+Healthy until the monitor has judged it (the first sweep runs 30 s after
+process start) or never turns Down (Maintenance, Draining, Quarantined), and
+that machine's bytes would vouch for deleting themselves.
+`node_id_from_grpc_addr` took the
 lowest id with the address, so commits to a replacement were recorded on the
 dead id; it now ranks not Down/Failed, then the newest heartbeat. Not covered:
 metadata older than the chunks (restored backup), where the hash is really

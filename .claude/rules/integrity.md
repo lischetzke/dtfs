@@ -89,28 +89,35 @@ text there.
    node-wide (no row names the node on any disk), the delete carries the
    reported disk id; unknown mtime defers the reap. Unrecorded is not
    enough to delete: a chunk any file references goes only when a row for
-   the hash on another node passes `survivor_replica_tier`, that copy
-   answers `VerifyChunk`, and the row, that node and the swept node still
-   qualify when re-read after the verify (`other_copy_verified`).
+   the hash on another node passes `survivor_replica_tier`, the machine at
+   that node's address gives that node's hostname (`answering_address`,
+   `GetDiskStatus`: else the swept machine could vouch for its own copy),
+   that copy answers `VerifyChunk`, and the row, that node and the swept
+   node still qualify when re-read after the verify (`other_copy_verified`).
    Everything else keeps it: counted per node as `kept_referenced`, one
    warn and one `orphan.kept_referenced` audit entry per node and sweep.
-   Not swept at all, in-state-missing check included (`sweep_address`,
-   checked before and after the listing): Down/Failed nodes, nodes silent
-   for `MAX_NODE_SILENCE_MS` (10 min; Maintenance, Draining and Quarantined
-   never turn Down), and every entry that shares a gRPC address or a disk
-   uuid with another data node entry. Not covered: metadata restored from
+   The anchor is not
+   considered: a verified copy outside the anchor DC is enough to delete an
+   unrecorded one inside it (no row is removed; anchor-lag copies it back).
+   Not swept at all, in-state-missing check included (checked before and
+   after the listing): Down/Failed nodes, every entry that shares a disk
+   uuid with another data node entry (`sweep_address`), and every address
+   where the machine does not give the entry's hostname
+   (`answering_address`). Not covered: metadata restored from
    an older backup (chunks it does not know are unreferenced). Grace floors:
    config `orphan_grace_secs` >= 6 h, one-shot manual reap
    (`POST /api/v1/scrub/orphans`) >= `MANUAL_ORPHAN_GRACE_FLOOR_SECS`
    (1 h); timer and manual share one single-flight token, and a dry run
-   issues no delete and no Raft write. The reaper is the only loop that
+   issues no delete and changes no file, row or node (audit entries are
+   still written). The reaper is the only loop that
    deletes bytes with no Raft write in front, so leadership alone does not
    authorise it: at sweep start, per node and before each delete
    `orphan_delete_refusal` also needs a quorum acknowledgement
    (`last_quorum_acked`) at most `MAX_QUORUM_ACK_AGE` (60 s) old. Keep that
    bound far below the grace floors: the mtime grace is what protects files
-   a newer leader committed inside it. Every leader check goes through
-   `leader_gate_open` (closed once `running_state` is an error).
+   a newer leader committed inside it. Every leader check that authorises
+   work goes through `leader_gate_open` (closed once `running_state` is an
+   error); the `is_leader` flag in `/api/v1/nodes` is display only.
 9. Rename is one Raft command; chunk_id bindings unchanged.
 10. Reads fall back replica by replica; fail only after all candidates.
     On one node, GetChunk/ReplicateChunk try every local copy; there only a
