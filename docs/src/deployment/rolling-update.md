@@ -88,7 +88,7 @@ For each node:
    `/etc/systemd/system/` (`dtfs_refresh_units`, default on; the previous file
    is kept as a timestamped backup). Drop-ins are operator-owned and not touched.
 4. **Restart.** `systemctl daemon-reload` (picks up a changed unit file) then `systemctl restart <unit>`. Allow
-   the stop timeout (manager 30 s, data and client 45 s).
+   the stop timeout (manager 30 s, data 45 s, client 110 s).
 5. **Health gate** (poll every 5 s up to `dtfs_health_timeout_secs`; fail the run
    on timeout):
 
@@ -247,6 +247,13 @@ state; an older applier drops it and diverges. `POST
 `v0.1.16`) while any manager is below v0.1.16 (`cluster_on_v0_1_16`), and the
 membership join rule below uses v0.1.16 once that gate holds. Do not roll a
 manager back below v0.1.16 once a volume has a non-default `precache`.
+
+**v0.1.21: orphan reaper.** Nothing changed on disk or in the Raft log, but the
+reaper of v0.1.20 and older deletes chunks that v0.1.21 keeps: chunks of a
+renamed data node, or of a node that shares an address or disk with another
+entry, also when they are the only copy. Before you start a manager on an older
+release again, set `[scrub] orphan_grace_secs = 315360000` (10 years) in its
+`manager.toml`, and take it out again once it runs v0.1.21 or newer.
 
 The membership API enforces the join rule: while either gate is open,
 `POST /api/v1/raft/add-learner` and `/api/v1/raft/promote` return 409 unless

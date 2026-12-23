@@ -66,8 +66,9 @@ A role must not create, move or clean any of these. Backups of a manager are
 All three come from the release tarball (`dtfs/systemd/`). A role should render
 or copy them from the same release as the binaries and run
 `systemctl daemon-reload` when a unit file changed. The rolling-update playbook
-does not copy unit files (it only restarts with `daemon_reload: true`), so a
-release that changes a unit needs the role to install it.
+copies the unit file of each node it updates (`dtfs_refresh_units`, default on)
+and skips a node that already runs the target version, unless
+`dtfs_force_update` is set. `dtfs-cli update` replaces only the binaries.
 
 | Unit | ExecStart | User | Stop timeout | Hardening |
 |---|---|---|---|---|
