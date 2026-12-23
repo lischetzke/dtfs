@@ -58,7 +58,7 @@ Narrative and bug history: `docs/src/internals/invariants.md` § A.8
 - `opendir` snapshots the listing (fh -> `Arc<Vec<DirEntry>>`, dropped at
   `releasedir`); readdir/readdirplus serve pages from it, cookie = position
   (`dir_entry_cookie`). Do not re-list per page.
-- A size given to the kernel (readdirplus, lookup, getattr) becomes its
+- A size given to the kernel (readdirplus, lookup, getattr, create) becomes its
   i_size, and the next append or SEEK_END write lands there: never report
   less than write() accepted. While a writable handle of the path has a
   current snapshot and its lease has not passed the local deadline, it is

@@ -510,6 +510,13 @@ impl DtfsFuse3Adapter {
         }
     }
 
+    /// `FileAttr` of a file `create` just opened: the manager keeps one that
+    /// another client made and filled meanwhile, so not always size 0.
+    fn created_attr(&self, ino: u64, path: &str, perm: u16) -> FileAttr {
+        let size = self.fs.writer_eof(path).unwrap_or(0);
+        FileAttr { size, blocks: size.div_ceil(512), ..self.synthetic_attr(ino, false, perm) }
+    }
+
     /// Map a raw POSIX `O_*` flag word to `OpenFlags`.
     fn decode_open_flags(flags: u32) -> OpenFlags {
         match flags as libc::c_int & libc::O_ACCMODE {
@@ -1101,7 +1108,7 @@ impl Filesystem for DtfsFuse3Adapter {
                     }
                 }
                 let ino = self.inodes.lookup_ref(&path);
-                let attr = self.synthetic_attr(ino, false, (mode & 0o777) as u16);
+                let attr = self.created_attr(ino, &path, (mode & 0o777) as u16);
                 Ok(ReplyCreated {
                     ttl: ENTRY_TTL,
                     attr,
@@ -2322,6 +2329,18 @@ mod local_writer_size_tests {
         assert_eq!(e.attr.ino, 0, "size {} from an outdated listing", e.attr.size);
         let e = entry_since(&a, Instant::now() - (KEEP - Duration::from_secs(20)), 50).await;
         assert_eq!((e.attr.size, e.attr.ino), (50, e.inode));
+    }
+
+    /// create() on a file another client made and filled just before: the
+    /// manager keeps it and the new handle has its size.
+    #[tokio::test]
+    async fn create_reports_the_size_of_a_file_that_was_already_there() {
+        let a = adapter();
+        let fh = t::open_sized(&a.fs, "/f", OpenFlags::ReadWrite, Some(1000));
+        let attr = a.created_attr(2, "/f", 0o644);
+        assert_eq!((attr.size, attr.blocks), (1000, 2));
+        t::set_snapshot(&a.fs, fh, Some(0));
+        assert_eq!(a.created_attr(2, "/f", 0o644).size, 0, "a new file");
     }
 
     #[tokio::test]
