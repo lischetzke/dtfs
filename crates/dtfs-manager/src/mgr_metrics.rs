@@ -403,7 +403,7 @@ fn sample_raft(raft: &DtfsRaft, prev_leader: &mut Option<u64>) {
     let mt =raft.metrics().borrow_watched().clone();
     let last_log = mt.last_log_index.unwrap_or(0);
     let applied = mt.last_applied.as_ref().map_or(0, |l| l.index);
-    let is_leader = mt.current_leader == Some(mt.id);
+    let is_leader = crate::scheduler::leader_gate_open(&mt);
     gauge("raft_current_term", &[]).set(mt.current_term as i64);
     gauge("raft_last_log_index", &[]).set(last_log as i64);
     gauge("raft_last_applied", &[]).set(applied as i64);

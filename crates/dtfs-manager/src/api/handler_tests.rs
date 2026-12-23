@@ -292,6 +292,19 @@ async fn stats_and_readyz_use_effective_health() {
 }
 
 #[tokio::test]
+async fn readyz_names_a_dead_raft_core() {
+    let h = super::test_support::leader_harness().await;
+    seed_node(&h, now_ms()).await;
+    let (code, body) = readyz_probe(State(h.state.clone())).await;
+    assert_eq!((code, body.as_str()), (StatusCode::OK, "ready\n"));
+
+    super::test_support::kill_core(h.state.clone()).await;
+    let (code, body) = readyz_probe(State(h.state.clone())).await;
+    assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert!(body.starts_with("not ready: raft core stopped: "), "{body}");
+}
+
+#[tokio::test]
 async fn cluster_status_ok_with_empty_file_degraded_on_lost_data() {
     let h = harness().await;
     seed_node(&h, now_ms()).await;
@@ -589,6 +602,17 @@ async fn orphan_reap_on_a_follower_is_409_not_leader() {
     // Refused before running: nothing recorded, nothing audited as accepted.
     assert!(h.state.scheduler.last_orphan_run().is_none());
     assert!(!h.state.scheduler.orphan_run_active());
+}
+
+#[tokio::test]
+async fn a_dead_raft_core_is_not_the_leader_for_rest() {
+    let h = super::test_support::leader_harness().await;
+    assert!(check_is_leader(&h.state).is_ok());
+    super::test_support::kill_core(h.state.clone()).await;
+    let e = trigger_orphan_reap(State(h.state.clone()), reap(None, true)).await.unwrap_err();
+    assert_eq!(e.0, StatusCode::CONFLICT);
+    assert!(h.state.scheduler.last_orphan_run().is_none());
+    assert_eq!(raft_state(State(h.state.clone())).await.0["is_leader"], false);
 }
 
 #[tokio::test]

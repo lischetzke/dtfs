@@ -318,7 +318,7 @@ impl HealthMonitor {
             let (is_leader, term) = {
                 use openraft::async_runtime::watch::WatchReceiver;
                 let m = self.raft.metrics().borrow_watched().clone();
-                (m.current_leader.map(|leader| leader == m.id).unwrap_or(false), m.current_term)
+                (crate::scheduler::leader_gate_open(&m), m.current_term)
             };
             leader_since = match leader_since {
                 Some((t, since)) if is_leader && t == term => Some((t, since)),

@@ -9,7 +9,7 @@ All on the manager REST port (default 9402), no authentication for reads.
 | Endpoint | Meaning |
 |----------|---------|
 | `GET /healthz` | Liveness: `200 ok` whenever the process answers. |
-| `GET /readyz` | Readiness: `200` only when the state machine has applied at least one log entry **and** at least one node is healthy; otherwise `503` with the reason. A fresh cluster with no data node yet is not ready. |
+| `GET /readyz` | Readiness: `200` only when the state machine has applied at least one log entry **and** at least one node is healthy, and the Raft core runs; otherwise `503` with the reason. A fresh cluster with no data node yet is not ready. |
 | `GET /api/v1/health` | `{"status":"healthy"}`, same liveness meaning. `dtfs-cli health` wraps it. |
 | `GET /api/v1/raft/state` | Raft view of this manager: `running_state` (`ok` or `fatal: ...`), `state`, `is_leader`, `current_leader` (null = no quorum), `voters`, `learners`, `membership`, `applied_log_lag`, `millis_since_quorum_ack`, and on the leader per-peer `replication` lag. |
 | `GET /api/v1/cluster/status` | Cluster summary, see below. |

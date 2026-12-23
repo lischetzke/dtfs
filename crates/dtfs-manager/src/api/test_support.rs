@@ -10,6 +10,10 @@ pub(crate) struct Harness {
 }
 
 pub(crate) async fn harness() -> Harness {
+    harness_node(1).await
+}
+
+pub(crate) async fn harness_node(id: u64) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let mut config: ManagerConfig = toml::from_str(include_str!("../../../../deploy/examples/manager.toml"))
         .expect("example manager.toml parses");
@@ -28,9 +32,9 @@ pub(crate) async fn harness() -> Harness {
     let raft_cfg = Arc::new(openraft::Config::default().validate().unwrap());
     let raft = Arc::new(
         openraft::Raft::new(
-            1,
+            id,
             raft_cfg,
-            dtfs_raft::network::NetworkFactory { tls: tls.clone(), shared_secret: String::new(), self_id: 1 },
+            dtfs_raft::network::NetworkFactory { tls: tls.clone(), shared_secret: String::new(), self_id: id },
             log_store,
             sm,
         )
@@ -76,4 +80,19 @@ pub(crate) async fn leader_harness() -> Harness {
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     panic!("single-voter test raft never became leader");
+}
+
+/// Fail the next snapshot write (ENOSPC or a read-only partition in real
+/// life; here the directory is gone) and wait until the core has stopped.
+pub(crate) async fn kill_core(st: Arc<AppState>) {
+    use openraft::async_runtime::watch::WatchReceiver;
+    std::fs::remove_dir_all(st.config.node.data_dir.join("raft-sm")).unwrap();
+    st.raft.trigger().snapshot().await.unwrap();
+    for _ in 0..500 {
+        if st.raft.metrics().borrow_watched().running_state.is_err() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("the snapshot failure did not stop the Raft core");
 }

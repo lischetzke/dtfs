@@ -16,9 +16,14 @@ mod rev_leader_gate_tests {
 
     #[test]
     fn only_the_leader_passes_the_gate() {
-        assert!(leader_gate_open(Some(7), 7));
-        assert!(!leader_gate_open(Some(9), 7), "follower must not dispatch");
-        assert!(!leader_gate_open(None, 7), "no quorum: nobody dispatches");
+        let mut m = openraft::RaftMetrics::<dtfs_raft::TypeConfig>::new_initial(7);
+        assert!(!leader_gate_open(&m), "no quorum: nobody dispatches");
+        m.current_leader = Some(9);
+        assert!(!leader_gate_open(&m), "follower must not dispatch");
+        m.current_leader = Some(7);
+        assert!(leader_gate_open(&m));
+        m.running_state = Err(openraft::errors::Fatal::Panicked);
+        assert!(!leader_gate_open(&m), "dead core: the frozen metrics still name this node");
     }
 
     #[test]

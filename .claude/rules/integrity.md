@@ -91,7 +91,14 @@ text there.
    config `orphan_grace_secs` >= 6 h, one-shot manual reap
    (`POST /api/v1/scrub/orphans`) >= `MANUAL_ORPHAN_GRACE_FLOOR_SECS`
    (1 h); timer and manual share one single-flight token, and a dry run
-   issues no delete and no Raft write.
+   issues no delete and no Raft write. The reaper is the only loop that
+   deletes bytes with no Raft write in front, so leadership alone does not
+   authorise it: at sweep start, per node and before each delete
+   `orphan_delete_refusal` also needs a quorum acknowledgement
+   (`last_quorum_acked`) at most `MAX_QUORUM_ACK_AGE` (60 s) old. Keep that
+   bound far below the grace floors: the mtime grace is what protects files
+   a newer leader committed inside it. Every leader check goes through
+   `leader_gate_open` (closed once `running_state` is an error).
 9. Rename is one Raft command; chunk_id bindings unchanged.
 10. Reads fall back replica by replica; fail only after all candidates.
     On one node, GetChunk/ReplicateChunk try every local copy; there only a

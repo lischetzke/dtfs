@@ -539,6 +539,7 @@ async fn main() -> anyhow::Result<()> {
     // not up yet at boot) — and the process MUST exit non-zero so systemd's
     // Restart=on-failure retries instead of treating exit 0 as success.
     let mut server_failed = false;
+    let mut raft_dead = false;
     tokio::select! {
         result = grpc_handle => {
             match result {
@@ -570,6 +571,13 @@ async fn main() -> anyhow::Result<()> {
             tracing::error!("Pre-cache loop exited unexpectedly");
             server_failed = true;
         }
+        // A manager without a Raft core can only answer from frozen state;
+        // exiting moves its clients to another manager.
+        reason = shutdown::raft_core_stopped(&raft) => {
+            tracing::error!(error = %reason, "Raft core stopped (full or failing metadata disk?)");
+            server_failed = true;
+            raft_dead = true;
+        }
     }
 
     // Make sure the signal was at least triggered (covers the
@@ -587,15 +595,18 @@ async fn main() -> anyhow::Result<()> {
     //    accumulates log entries between snapshot thresholds; if the next
     //    start fails to read the log we lose everything since the last
     //    snapshot. 5s timeout is plenty for an in-memory state machine.
-    let snap_raft = raft.clone();
-    let snap_result = tokio::time::timeout(Duration::from_secs(5), async move {
-        snap_raft.trigger().snapshot().await
-    })
-    .await;
-    match snap_result {
-        Ok(Ok(())) => tracing::info!("Bug U final Raft snapshot triggered cleanly"),
-        Ok(Err(e)) => tracing::warn!(error = %e, "Bug U final snapshot trigger failed"),
-        Err(_) => tracing::warn!("Bug U final snapshot trigger timed out (5s)"),
+    //    A dead core cannot take one.
+    if !raft_dead {
+        let snap_raft = raft.clone();
+        let snap_result = tokio::time::timeout(Duration::from_secs(5), async move {
+            snap_raft.trigger().snapshot().await
+        })
+        .await;
+        match snap_result {
+            Ok(Ok(())) => tracing::info!("Bug U final Raft snapshot triggered cleanly"),
+            Ok(Err(e)) => tracing::warn!(error = %e, "Bug U final snapshot trigger failed"),
+            Err(_) => tracing::warn!("Bug U final snapshot trigger timed out (5s)"),
+        }
     }
 
     // 2. Flush + record clean-shutdown audit event. AuditLog persists to

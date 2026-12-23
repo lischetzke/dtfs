@@ -119,6 +119,34 @@ See also: [Consensus (Raft)](../architecture/consensus.md),
 
 ---
 
+## What happens when a manager's metadata disk is full or read-only?
+
+**That manager stops, the others keep serving.** Raft cannot continue
+without writing its log and snapshots, so the manager logs
+`Raft core stopped` with the I/O error and exits with status 1. With 2 of 3
+managers left the cluster elects a new leader and clients fail over as above;
+a metadata write in flight on the failed manager can return EIO once. With a
+single manager the metadata plane is down until the disk is fixed.
+
+**The unit restarts in a loop.** `Restart=on-failure` starts the manager
+again every 5 s. While the disk is full each start ends with
+`Error: failed to open Raft log store ... No space left on device`:
+
+```bash
+systemctl status dtfs-manager        # activating (auto-restart), status=1/FAILURE
+journalctl -u dtfs-manager -n 20     # "Raft core stopped", then the open error
+df -h /var/lib/dtfs/manager
+```
+
+**Fix the disk, nothing else.** Free space (or remount read-write); the next
+restart loads the local log and rejoins as a follower. Do not wipe `raft-log`
+or `raft-sm` because of this error, although the message mentions it for a
+corrupt store: the state on disk is intact. `GET /readyz` answers
+`503 not ready: raft core stopped: ...` if it is asked before the process is
+gone.
+
+---
+
 ## What happens when all managers fail simultaneously (power outage)?
 
 **The cluster has no metadata plane.** Reads and writes return errors
@@ -313,6 +341,7 @@ See also: [FUSE Mount](../access/fuse-mount.md),
 | Disk dies (I/O error) | Immediate (per-read) | Failover per chunk | Excluded next allocation |
 | Disk dies (silent corruption) | Next scrub pass | Wrong bytes possible | OK |
 | Manager dies (1 of 3) | ~1 s (Raft election) | Sub-second pause | Sub-second pause |
+| Manager disk full (1 of 3) | Next Raft log or snapshot write | As a dead manager | As a dead manager |
 | All managers die | Immediate | EIO until quorum returns | EIO until quorum returns |
 | Client loses connection | Per-syscall retry budget | Blocked, then retry | Blocked, then retry |
 

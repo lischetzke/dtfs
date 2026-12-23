@@ -277,29 +277,31 @@ impl TaskScheduler {
         let (applied, _) = self.applied_and_log_index();
         if let Some(reason) =
             orphan_sweep_skip_reason(self.is_leader(), applied, caught_up_to, in_state_rows)
+                .or_else(|| self.orphan_delete_refusal_now(in_state_rows))
         {
             anyhow::bail!("sweep skipped: {reason}");
         }
 
         let mut reaped: usize = 0;
-        let mut aborted = false;
+        let mut aborted: Option<&'static str> = None;
 
         'nodes: for (node_id, grpc_addr) in &data_nodes {
             // CR2-7-3 / MGR-13 — re-check leadership at the top of EVERY node
             // iteration. A sweep over a 50 TB anchor node can span an
             // election; without this a leader that just lost leadership kept
             // issuing direct data-node delete RPCs for the rest of the sweep,
-            // which no Raft rejection can undo. Only leadership is re-checked
-            // here: the log-caught-up gate ran once at sweep start (the
-            // leader's own in-flight writes keep last_applied < last_log).
-            if !orphan_delete_allowed(self.is_leader(), in_state_rows) {
+            // which no Raft rejection can undo. Only leadership and its quorum
+            // acknowledgement are re-checked here: the log-caught-up gate ran
+            // once at sweep start (the leader's own in-flight writes keep
+            // last_applied < last_log).
+            if let Some(reason) = self.orphan_delete_refusal_now(in_state_rows) {
                 self.audit.log(
                     "scheduler",
                     "orphan.sweep_aborted_not_leader",
-                    &format!("aborted before node={node_id}; reaped_so_far={reaped}"),
+                    &format!("aborted before node={node_id}: {reason}; reaped_so_far={reaped}"),
                     "aborted",
                 );
-                aborted = true;
+                aborted = Some(reason);
                 break 'nodes;
             }
             if grpc_addr.is_empty() { continue; }
@@ -497,17 +499,17 @@ impl TaskScheduler {
 
                 // CR2-7-3 / MGR-13 — re-check leadership immediately before
                 // EACH delete (an election can land between two candidates
-                // of one node's listing). Leadership only; see node top.
-                if !orphan_delete_allowed(self.is_leader(), view.rows) {
+                // of one node's listing). No catch-up check; see node top.
+                if let Some(reason) = self.orphan_delete_refusal_now(view.rows) {
                     self.audit.log(
                         "scheduler",
                         "orphan.sweep_aborted_not_leader",
                         &format!(
-                            "aborted before delete node={node_id} chunk={cid}; reaped_so_far={reaped}"
+                            "aborted before delete node={node_id} chunk={cid}: {reason}; reaped_so_far={reaped}"
                         ),
                         "aborted",
                     );
-                    aborted = true;
+                    aborted = Some(reason);
                     break 'nodes;
                 }
 
@@ -560,10 +562,22 @@ impl TaskScheduler {
         if !dry_run {
             rec.bytes_freed = Some(rec.nodes.values().filter_map(|n| n.bytes_freed).sum());
         }
-        if aborted {
-            anyhow::bail!("aborted: lost leadership after reaping {reaped}");
+        if let Some(reason) = aborted {
+            anyhow::bail!("aborted: {reason} after reaping {reaped}");
         }
         Ok(())
+    }
+
+    /// `orphan_delete_refusal` on the current Raft metrics.
+    fn orphan_delete_refusal_now(&self, in_state_chunks: usize) -> Option<&'static str> {
+        use openraft::async_runtime::watch::WatchReceiver;
+        use openraft::Instant as _;
+        let m = self.raft.metrics().borrow_watched().clone();
+        orphan_delete_refusal(
+            leader_gate_open(&m),
+            m.last_quorum_acked.map(|t| t.elapsed()),
+            in_state_chunks,
+        )
     }
 
     /// Bug BF-8 / REV-3-10 — quarantine `node_id` for an unreconcilable
@@ -954,12 +968,34 @@ pub(crate) fn referenced_hashes<'a>(
         .collect()
 }
 
-/// Per-delete gate of the orphan sweep: leadership plus a non-empty file
-/// view. The "log caught up" check is NOT here: it runs once at sweep start
+/// Oldest quorum acknowledgement (`RaftMetrics::last_quorum_acked`) the orphan
+/// reaper still trusts. Since that moment another manager may have become
+/// leader and committed files this one does not know. Their chunks are
+/// younger than this bound plus the put->commit window (write lease 120 s),
+/// far below the smallest mtime grace (`MANUAL_ORPHAN_GRACE_FLOOR_SECS`, 1 h),
+/// so no sweep inside the bound can find them due. A healthy leader renews
+/// the acknowledgement every heartbeat, idle or not.
+pub(crate) const MAX_QUORUM_ACK_AGE: Duration = Duration::from_secs(60);
+
+/// Per-delete gate of the orphan sweep: leadership a quorum acknowledged
+/// recently, plus a non-empty file view. `None` = may delete, `Some` = why
+/// not. The "log caught up" check is NOT here: it runs once at sweep start
 /// (`orphan_sweep_skip_reason`), since the leader's own in-flight writes keep
 /// `last_applied < last_log_index` and would abort every long sweep.
-pub(crate) fn orphan_delete_allowed(is_leader: bool, in_state_chunks: usize) -> bool {
-    is_leader && in_state_chunks > 0
+pub(crate) fn orphan_delete_refusal(
+    is_leader: bool,
+    quorum_ack_age: Option<Duration>,
+    in_state_chunks: usize,
+) -> Option<&'static str> {
+    if !is_leader {
+        Some("not leader")
+    } else if quorum_ack_age.is_none_or(|age| age > MAX_QUORUM_ACK_AGE) {
+        Some("no recent quorum acknowledgement")
+    } else if in_state_chunks == 0 {
+        Some("empty namespace view")
+    } else {
+        None
+    }
 }
 
 /// CO-3-3 — given a set of chunks the pre-listing snapshot expected on a
@@ -1167,10 +1203,13 @@ pub(crate) fn task_blocks_requeue(status: MigrationStatus) -> bool {
 /// Followers that keep running these loops issue **direct data-node RPCs**
 /// (DeleteChunk / DeleteChunkReplica) that no Raft rejection can undo, so a
 /// follower's stale or empty view physically deletes live bytes. Kept as a
-/// free function over the two metrics fields so it is unit-testable without a
-/// live raft instance.
-pub(crate) fn leader_gate_open(current_leader: Option<u64>, self_id: u64) -> bool {
-    current_leader == Some(self_id)
+/// free function over the metrics so it is unit-testable without a live raft
+/// instance.
+///
+/// A core that stopped with an error leaves its last metrics behind, naming
+/// this node as leader forever, so `running_state` is part of the gate.
+pub(crate) fn leader_gate_open(metrics: &openraft::RaftMetrics<dtfs_raft::TypeConfig>) -> bool {
+    metrics.running_state.is_ok() && metrics.current_leader == Some(metrics.id)
 }
 
 /// REV-1-2 — pure freshness predicate for the orphan reaper.
@@ -1459,7 +1498,10 @@ mod sched_audit_orphan_tests {
         // Empty table: no rows, the per-delete gate refuses.
         let empty = NodeReapView::from_files(&Default::default(), 1);
         assert_eq!(empty.rows, 0);
-        assert!(!orphan_delete_allowed(true, empty.rows));
+        assert_eq!(
+            orphan_delete_refusal(true, Some(Duration::ZERO), empty.rows),
+            Some("empty namespace view")
+        );
         // Label lookup returns only wanted hashes that are referenced.
         let r = referenced_hashes(&fs, ["b", "gone"]);
         assert_eq!(r, ["b"].into());
@@ -1496,9 +1538,30 @@ mod sched_audit_orphan_tests {
         // Start-of-sweep gate rejects a lagging log ...
         assert!(orphan_sweep_skip_reason(true, 5, 10, 3).is_some());
         // ... the per-delete gate does not (the leader's own writes lag).
-        assert!(orphan_delete_allowed(true, 3));
-        assert!(!orphan_delete_allowed(false, 3));
-        assert!(!orphan_delete_allowed(true, 0));
+        let acked = Some(Duration::ZERO);
+        assert_eq!(orphan_delete_refusal(true, acked, 3), None);
+        assert_eq!(orphan_delete_refusal(false, acked, 3), Some("not leader"));
+        assert_eq!(orphan_delete_refusal(true, acked, 0), Some("empty namespace view"));
+    }
+
+    #[test]
+    fn a_leader_without_a_recent_quorum_ack_may_not_delete() {
+        const NO_ACK: Option<&str> = Some("no recent quorum acknowledgement");
+        assert_eq!(orphan_delete_refusal(true, Some(MAX_QUORUM_ACK_AGE), 3), None);
+        assert_eq!(orphan_delete_refusal(true, Some(MAX_QUORUM_ACK_AGE + Duration::from_millis(1)), 3), NO_ACK);
+        // Never acknowledged in this term.
+        assert_eq!(orphan_delete_refusal(true, None, 3), NO_ACK);
+    }
+
+    #[test]
+    fn the_mtime_grace_covers_the_quorum_ack_bound() {
+        // The youngest chunk any sweep may delete is far older than one a newer
+        // leader can have committed inside the bound (put->commit <= 120 s).
+        let unknown_to_us = MAX_QUORUM_ACK_AGE.as_secs() + 120;
+        assert!(unknown_to_us * 10 <= MANUAL_ORPHAN_GRACE_FLOOR_SECS);
+        // And the bound is far above heartbeat jitter: the example config's
+        // commented default is 150 ms, a slow WAN uses a few seconds.
+        assert!(MAX_QUORUM_ACK_AGE >= 10 * Duration::from_secs(5));
     }
 
     // ---- sweep gate: wait for catch-up instead of skipping ----

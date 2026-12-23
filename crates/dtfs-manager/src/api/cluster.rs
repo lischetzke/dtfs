@@ -861,9 +861,17 @@ pub(super) async fn healthz_probe() -> (axum::http::StatusCode, &'static str) {
 
 /// `GET /readyz` — readiness probe. 200 only when at least one data node is
 /// healthy AND the state machine has applied at least one log entry (so the
-/// manager has finished its Raft warmup); 503 otherwise so K8s/systemd can
-/// route around an in-recovery manager.
+/// manager has finished its Raft warmup) AND the Raft core runs; 503
+/// otherwise so K8s/systemd can route around an in-recovery manager.
 pub(super) async fn readyz_probe(State(state): State<Arc<AppState>>) -> (axum::http::StatusCode, String) {
+    use openraft::async_runtime::watch::WatchReceiver;
+    let running = state.raft.metrics().borrow_watched().running_state.clone();
+    if let Err(e) = running {
+        return (
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            format!("not ready: raft core stopped: {e}\n"),
+        );
+    }
     let eff = liveness_projector(&state);
     let sm = state.sm_data.read().await;
     let any_healthy = sm

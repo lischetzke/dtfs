@@ -93,6 +93,23 @@ pub async fn wait_for_terminate_signal() {
     }
 }
 
+/// Resolves with the reason once the Raft core has stopped: a fatal error in
+/// `running_state`, or a closed metrics channel (the core task panicked).
+/// Pending for the life of a healthy core; nothing in a SIGTERM shutdown
+/// stops the core, so there it never resolves.
+pub async fn raft_core_stopped(raft: &dtfs_raft::DtfsRaft) -> String {
+    use openraft::async_runtime::watch::WatchReceiver;
+    let mut rx = raft.metrics();
+    loop {
+        if let Err(e) = &rx.borrow_watched().running_state {
+            return e.to_string();
+        }
+        if rx.changed().await.is_err() {
+            return "metrics channel closed".into();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

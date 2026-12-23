@@ -25,9 +25,12 @@ Every sweep (timer or manual) first waits up to 30 s for the leader to
 apply everything that was in its Raft log when the sweep started; under
 steady writes that is reached even though `last_applied` trails the
 moving log tail. If it is not reached, or this manager is not the leader,
-or its file view is empty, the sweep is skipped with a warn log
+or no quorum acknowledged it as leader within the last 60 s, or its file
+view is empty, the sweep is skipped with a warn log
 (`orphan reap did not complete`) and the reason in
-`GET /api/v1/scrub/orphans` `last_run.error`.
+`GET /api/v1/scrub/orphans` `last_run.error`. All but the first condition
+are checked again before every delete; a sweep stopped there reports
+`aborted: <reason> after reaping N`.
 
 ## Option C: reap now (manual, one-time grace)
 

@@ -72,10 +72,7 @@ pub(super) async fn raft_state(State(state): State<Arc<AppState>>) -> Json<Value
         })
         .collect();
     let self_node_id = metrics.id;
-    let is_leader = metrics
-        .current_leader
-        .map(|leader| leader == self_node_id)
-        .unwrap_or(false);
+    let is_leader = crate::scheduler::leader_gate_open(&metrics);
     Json(json!({
         "node_id": self_node_id.to_string(),
         "hostname": state.config.node.hostname,
@@ -185,7 +182,7 @@ pub(super) fn check_membership_secret(
 pub(super) fn check_is_leader(state: &AppState) -> Result<(), (StatusCode, Json<Value>)> {
     use openraft::async_runtime::watch::WatchReceiver;
     let metrics = state.raft.metrics().borrow_watched().clone();
-    if metrics.current_leader == Some(metrics.id) {
+    if crate::scheduler::leader_gate_open(&metrics) {
         return Ok(());
     }
     let leader = metrics.current_leader.and_then(|l| {

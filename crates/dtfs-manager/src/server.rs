@@ -599,6 +599,17 @@ pub async fn run_grpc_server(
     Ok(())
 }
 
+/// Serve only the Raft transport of `raft` on a loopback port; returns its address.
+#[cfg(test)]
+pub(crate) async fn serve_raft_transport_for_test(raft: Arc<DtfsRaft>, config: &ManagerConfig) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let svc = RaftTransportSvc::new(RaftTransportHandler::new(raft), config);
+    let incoming = tokio_stream::wrappers::TcpListenerStream::new(listener);
+    tokio::spawn(Server::builder().add_service(svc).serve_with_incoming(incoming));
+    addr
+}
+
 #[cfg(test)]
 mod cr2_8_1_manager_listener_tests {
     /// CR2-8-1 (CMN-3) — the manager listener wiring is a straight-line

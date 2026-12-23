@@ -359,8 +359,7 @@ impl TaskScheduler {
     /// deletes live bytes. All of them now share this gate.
     pub fn is_leader(&self) -> bool {
         use openraft::async_runtime::watch::WatchReceiver;
-        let metrics = self.raft.metrics().borrow_watched().clone();
-        leader_gate_open(metrics.current_leader, metrics.id)
+        leader_gate_open(&self.raft.metrics().borrow_watched())
     }
 
     /// REV-1-2 — `(last_applied, last_log_index)` for the freshness gate.
@@ -451,37 +450,42 @@ impl TaskScheduler {
         let mut interval = tokio::time::interval(Duration::from_secs(1));
         loop {
             interval.tick().await;
-            // REV-1-1 — skip on followers instead of proposing a write once a
-            // second that can only come back as ForwardToLeader.
-            {
-                use openraft::async_runtime::watch::WatchReceiver;
-                let metrics = raft.metrics().borrow_watched().clone();
-                if !leader_gate_open(metrics.current_leader, metrics.id) {
-                    continue;
-                }
-            }
-            let now_ms = now_millis();
-            // MGR-GC-1 — only propose when the local (leader, hence
-            // authoritative) view holds a lease that has actually expired.
-            // Pre-fix every second appended a synced no-op `SweepExpiredLeases`
-            // entry: ~86k fsynced log writes a day on an idle cluster and a
-            // snapshot every ~2.8 h from lease GC alone.
-            let any_expired = {
-                let sm = state_data.read().await;
-                lease_gc_due(&sm, now_ms)
-            };
-            if !any_expired {
-                continue;
-            }
-            if let Err(e) = raft
-                .client_write(dtfs_raft::ClientRequest::SweepExpiredLeases { now_ms, sweep_posix_locks: true })
-                .await
-            {
-                // Non-leader managers will get a forward error; that's fine
-                // — only the leader needs to drive GC.
-                tracing::trace!("SweepExpiredLeases write failed (non-leader?): {e}");
+            Self::lease_gc_tick(&raft, &state_data).await;
+        }
+    }
+
+    /// One lease GC pass; `true` when it proposed a sweep.
+    async fn lease_gc_tick(raft: &DtfsRaft, state_data: &RwLock<StateMachineData>) -> bool {
+        // REV-1-1 — skip on followers instead of proposing a write once a
+        // second that can only come back as ForwardToLeader.
+        {
+            use openraft::async_runtime::watch::WatchReceiver;
+            if !leader_gate_open(&raft.metrics().borrow_watched()) {
+                return false;
             }
         }
+        let now_ms = now_millis();
+        // MGR-GC-1 — only propose when the local (leader, hence
+        // authoritative) view holds a lease that has actually expired.
+        // Pre-fix every second appended a synced no-op `SweepExpiredLeases`
+        // entry: ~86k fsynced log writes a day on an idle cluster and a
+        // snapshot every ~2.8 h from lease GC alone.
+        let any_expired = {
+            let sm = state_data.read().await;
+            lease_gc_due(&sm, now_ms)
+        };
+        if !any_expired {
+            return false;
+        }
+        if let Err(e) = raft
+            .client_write(dtfs_raft::ClientRequest::SweepExpiredLeases { now_ms, sweep_posix_locks: true })
+            .await
+        {
+            // Non-leader managers will get a forward error; that's fine
+            // — only the leader needs to drive GC.
+            tracing::trace!("SweepExpiredLeases write failed (non-leader?): {e}");
+        }
+        true
     }
 
     /// A single scheduler tick: find under-replicated chunks and advance
@@ -694,6 +698,8 @@ mod mgr_gc_lease_sweep_due_tests {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod dead_core_tests;
 
 #[cfg(test)]
 mod migration_state_compat_tests {

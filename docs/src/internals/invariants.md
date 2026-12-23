@@ -412,6 +412,28 @@ REV-1-2: the orphan reaper additionally requires a caught-up state
 machine (`orphan_sweep_allowed`) — reaping against a still-replaying view
 classifies every file created during the outage as an orphan.
 
+**A dead Raft core is not a leader (2026-12, v0.1.6 to v0.1.20
+affected).** When openraft cannot write its log or snapshot (disk full,
+read-only) it stops the core with a fatal error and never updates the
+metrics again: `current_leader == self` and `applied == last_log` stay true
+in a process that keeps running. The leader gate and the REV-1-2 gate both
+stayed open, `/readyz` said ready, clients attached to that manager got EIO,
+and its next orphan sweep deleted the chunks of every file the new leader
+had committed longer than the grace ago. Three layers now:
+`leader_gate_open` takes the whole `RaftMetrics` and is closed when
+`running_state` is an error (scheduler, lease GC, tiering, monitor, REST,
+metrics); the orphan reaper, the only loop with no Raft write in front of
+its deletes, also needs `last_quorum_acked` within `MAX_QUORUM_ACK_AGE`
+(60 s), which additionally stops a live leader that is cut off from its
+peers (openraft keeps the leader role there); and `main` exits 1 when
+`shutdown::raft_core_stopped` resolves, so systemd restarts the manager and
+its clients move on. A panicked core never sets `running_state`; only the
+closed metrics channel shows it. The bound works because chunks a newer
+leader committed inside it are minutes old, while the smallest grace is 1 h
+(`MANUAL_ORPHAN_GRACE_FLOOR_SECS`). openraft refreshes the acknowledgement on
+every heartbeat, so idle and single-voter clusters keep reaping. Tests:
+`scheduler/dead_core_tests.rs`.
+
 REV-3-4: task creation is bounded (`MAX_NEW_TASKS_PER_TICK`,
 `MAX_LIVE_TASKS`) with an O(1) per-tick dedup index; the scan is
 idempotent so the remainder resumes next tick, and the cap is logged,
