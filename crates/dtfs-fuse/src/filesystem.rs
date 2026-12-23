@@ -1800,12 +1800,14 @@ impl DtfsFilesystem {
             // key works because chunks are content-addressed by chunk_id.
             let mut chunk_data: Option<bytes::Bytes> = None;
             let mut cache_hit_notify_addr: Option<String> = None;
+            // Hit-bytes counter of the layer that served, added after the copy.
+            let mut hit_bytes = None;
             for cand in &candidates {
                 if let Some(cached) = self.readahead.get_cached(cand, &chunk.chunk_id) {
                     debug!(chunk_id = %chunk.chunk_id, node = %cand, "readahead cache hit");
                     let m = crate::metrics::fm();
                     m.cache_hit_mem.inc();
-                    m.cache_hit_mem_bytes.add(cached.len() as u64);
+                    hit_bytes = Some(&m.cache_hit_mem_bytes);
                     if ra_forward {
                         m.ra_hits.inc();
                     }
@@ -1838,7 +1840,7 @@ impl DtfsFilesystem {
                         debug!(chunk_id = %chunk.chunk_id, "local-disk cache hit");
                         let m = crate::metrics::fm();
                         m.cache_hit_disk.inc();
-                        m.cache_hit_disk_bytes.add(cached.len() as u64);
+                        hit_bytes = Some(&m.cache_hit_disk_bytes);
                         promote_disk_hit(&self.readahead, &candidates, &chunk.chunk_id, &cached);
                         chunk_data = Some(cached);
                         // AV-4-1c — pick any candidate (the disk cache
@@ -2119,6 +2121,9 @@ impl DtfsFilesystem {
                     let take = dest_end - dest_start;
                     result[dest_start..dest_end]
                         .copy_from_slice(&chunk_data[slice_start..slice_start + take]);
+                    if let Some(c) = hit_bytes {
+                        c.add(take as u64);
+                    }
                 }
             }
         }
@@ -9265,6 +9270,57 @@ mod async_commit_fs_tests {
         assert!(fs.read(fh2, 0, 10).await.is_err(), "dead replica must fail the read");
         assert!(m.cache_miss.get() > mi, "miss not counted");
         assert!(m.failover_error.get() > fo, "failed replica attempt not counted");
+    }
+
+    /// Hit bytes are what the read copied, not the chunk length. The counter
+    /// is process-global, so the delta is bounded by the chunk length
+    /// instead of asserted exactly.
+    #[tokio::test]
+    async fn cache_hit_bytes_counts_only_served_bytes_readahead() {
+        let m = crate::metrics::fm();
+        let fs = fs(false);
+        let cs = fs.write_buffer.chunk_size() as u64;
+        let ids = ["a".repeat(64), "b".repeat(64)];
+        let mut l = holes("/f", 2 * cs, cs);
+        for (i, id) in ids.iter().enumerate() {
+            fs.readahead.insert_cached("n:1", id, Bytes::from(vec![3u8; cs as usize]));
+            l.chunks.push(committed_chunk_info(i as u32, id, cs, vec!["n:1".to_string()], "warm"));
+        }
+        let fh = open(&fs, "/f", OpenFlags::ReadOnly);
+        fs.open_files.get_mut(&fh).unwrap().locations = Some(Arc::new(l));
+
+        // Inside one chunk, then across the boundary (both parts counted).
+        for (offset, len) in [(4096, 100), (cs - 100, 200)] {
+            let before = m.cache_hit_mem_bytes.get();
+            assert_eq!(&fs.read(fh, offset, len).await.unwrap()[..], &vec![3u8; len as usize][..]);
+            let delta = m.cache_hit_mem_bytes.get() - before;
+            assert!(delta >= len as u64 && delta < cs, "read of {len} at {offset} counted {delta}");
+        }
+    }
+
+    /// Same for the local-disk layer.
+    #[tokio::test]
+    async fn cache_hit_bytes_counts_only_served_bytes_disk() {
+        let m = crate::metrics::fm();
+        let mut fs = fs(false);
+        let cs = fs.write_buffer.chunk_size() as u64;
+        let data = vec![5u8; cs as usize];
+        let id: String = dtfs_common::checksum::compute(&data).iter().map(|b| format!("{b:02x}")).collect();
+        let tmp = tempfile::tempdir().unwrap();
+        let lc = crate::local_cache::LocalChunkCache::new(tmp.path().to_path_buf(), 4 * cs, None)
+            .await
+            .unwrap();
+        lc.put(&id, &data).await.unwrap();
+        fs.set_local_cache(Arc::new(lc));
+        let mut l = holes("/f", cs, cs);
+        l.chunks = vec![committed_chunk_info(0, &id, cs, vec!["n:1".to_string()], "warm")];
+        let fh = open(&fs, "/f", OpenFlags::ReadOnly);
+        fs.open_files.get_mut(&fh).unwrap().locations = Some(Arc::new(l));
+
+        let before = m.cache_hit_disk_bytes.get();
+        assert_eq!(&fs.read(fh, 4096, 100).await.unwrap()[..], &[5u8; 100]);
+        let delta = m.cache_hit_disk_bytes.get() - before;
+        assert!(delta >= 100 && delta < cs, "read of 100 counted {delta}");
     }
 
     /// #159: the metadata cache counts a miss for an unknown or expired

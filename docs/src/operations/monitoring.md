@@ -309,7 +309,7 @@ sampled every 5 s.
 | `fuse_op_errors` | C | `op`, `errno` | Failed ops (`other` for unlisted errnos) |
 | `fuse_meta_cache_hits`, `fuse_meta_cache_misses` | C | | Metadata cache |
 | `fuse_meta_cache_entries` | G | | Metadata cache size |
-| `fuse_chunk_cache_hits`, `fuse_chunk_cache_hit_bytes` | C | `layer` (`readahead`, `disk`) | Chunk cache hits |
+| `fuse_chunk_cache_hits`, `fuse_chunk_cache_hit_bytes` | C | `layer` (`readahead`, `disk`) | Chunk cache hits: counted once per read() and chunk; bytes are those served from the cache to that read |
 | `fuse_chunk_cache_misses` | C | | Chunk cache misses |
 | `fuse_readahead_issued`, `fuse_readahead_failed`, `fuse_readahead_bytes` | C | | Readahead activity |
 | `fuse_readahead_get_us` | H | | Readahead GetChunk latency |
